@@ -151,6 +151,27 @@ const findFaces = (pts, edges) => {
   return faces;
 };
 /* build geometry for an object; lo = coarse version (for edge lines) */
+/* water spray: a burst of droplets leaving a nozzle at the origin and flying along +X, falling a little */
+const SPRAY0 = { n: 260, spread: 22, reach: 1.6, size: .025, vary: .6, fall: .35, mist: .5, seed: 7 };
+function sprayGeo(g, P0, lo) {
+  const P = Object.assign({}, SPRAY0, P0); let st = (P.seed | 0) * 9301 + 49297; const rnd = () => { st = (st * 16807) % 2147483647; return (st - 1) / 2147483646; };
+  const gauss = () => { let u = 0; for (let i = 0; i < 3; i++) u += rnd(); return (u - 1.5) / .5; };
+  const nU = lo ? 6 : 10, nV = lo ? 4 : 7, sp = P.spread * Math.PI / 180, n = Math.round(P.n), mistN = Math.round(n * P.mist);
+  const drop = (c, r, dir, stretch) => { // a droplet: a small ellipsoid stretched along its flight
+    const d = unit(dir), up = Math.abs(d[1]) > .9 ? [1, 0, 0] : [0, 1, 0], a = unit(crs(d, up)), b = crs(a, d);
+    g.grid((u, v) => { const th = v * Math.PI, ph = u * 2 * Math.PI, x = Math.sin(th) * Math.cos(ph), y = Math.sin(th) * Math.sin(ph), z = -Math.cos(th);
+      const p = [c[0] + (a[0] * x + b[0] * y) * r + d[0] * z * r * stretch, c[1] + (a[1] * x + b[1] * y) * r + d[1] * z * r * stretch, c[2] + (a[2] * x + b[2] * y) * r + d[2] * z * r * stretch];
+      return [p, unit([a[0] * x + b[0] * y + d[0] * z / stretch, a[1] * x + b[1] * y + d[1] * z / stretch, a[2] * x + b[2] * y + d[2] * z / stretch])]; }, nU, nV);
+  };
+  for (let i = 0; i < n + mistN; i++) {
+    const mist = i >= n, t = Math.pow(rnd(), mist ? 1.6 : .75), ay = gauss() * sp * .5, az = gauss() * sp * .5, dist = t * P.reach;
+    const dir = [Math.cos(ay) * Math.cos(az), Math.sin(az), Math.sin(ay) * Math.cos(az)];
+    const c = [dir[0] * dist, dir[1] * dist - P.fall * t * t * P.reach * .5, dir[2] * dist];
+    const vel = [dir[0], dir[1] - P.fall * t, dir[2]];
+    let r = P.size * (1 - P.vary * rnd()) * (mist ? .35 : .55 + .9 * t); r = Math.max(.002, r);
+    drop(c, r, vel, mist ? 1 : 1 + .8 * (1 - t));
+  }
+}
 const build = (o, lo) => {
   const g = new Geo(), k = o.kind, P = o.params || {}, R = lo ? .25 : 1, S = (x) => Math.max(4, Math.round(x * R));
   const TAU = 2 * Math.PI;
@@ -175,6 +196,8 @@ const build = (o, lo) => {
     const ap = [0, .5, 0], b = [[-.5, -.5, -.5], [.5, -.5, -.5], [.5, -.5, .5], [-.5, -.5, .5]];
     for (let i = 0; i < 4; i++) g.poly([b[(i + 1) % 4], b[i], ap], cell(i, 3, 2));
     g.poly(b.slice(), cell(4, 3, 2));
+  } else if (k === 'spray') {
+    sprayGeo(g, P, lo);
   } else if (k === 'plane') {
     g.poly([[-.5, 0, .5], [.5, 0, .5], [.5, 0, -.5], [-.5, 0, -.5]]);
   } else if (k === 'extrude') {
@@ -247,6 +270,7 @@ void main(){
     else {
       vec3 R = reflect(-Vd, N), Fv = F0 + (1.-F0)*pow(1.-max(dot(N,Vd),0.),5.);
       c = dif*uAmb*hemi + sum*(1.-uAmb*.5) + env(R)*Fv*mix(.08, 1., uGloss*uGloss)*(uAmb*.6+.4) + alb*uGlow*1.6;
+      if (uGlass > 0.) { vec3 T = refract(-Vd, N, 1./1.33); if (dot(T,T) < .01) T = R; float rim = pow(1.-max(dot(N,Vd),0.), 2.); c += uGlass*alb*mix(env(T), vec3(.55,.62,.7), .35)*(1.-Fv)*(.7 - .35*rim); }
     }
   }
   o0 = vec4(c,1.); o1 = vec4(N*.5+.5, uId/255.);
@@ -411,8 +435,8 @@ const LOOK0 = { style: 'soft', outline: true, outW: 2, outCol: '#1b1220', edges:
 const S3 = { models: new Map(), objs: [], sel: null, cam: { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }, look: Object.assign({}, LOOK0), mode: 'view', moveAxis: 'ground', snap: true, buildH: 0, bsel: -1, texSize: V.isIOS ? 1024 : 2048 };
 V.scene3d = S3;
 let uid = 1;
-const NAMES = { light: 'Light', group: 'Group', model: 'Model', cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
-const restY = { light: 2, group: 0, model: 0, cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, extrude: .5, lathe: 0, built: 0 };
+const NAMES = { light: 'Light', group: 'Group', model: 'Model', cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', spray: 'Water spray', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
+const restY = { light: 2, group: 0, model: 0, cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, spray: .9, extrude: .5, lathe: 0, built: 0 };
 const PALETTE = ['#d9d4dc', '#e6b8c9', '#b9d6e8', '#c9e3c2', '#f0dcae', '#d2c4ef'];
 function addObj(kind, params, extra) {
   const n = S3.objs.length;
@@ -603,6 +627,7 @@ const ADD_ICONS = {
   torus: SV('<ellipse cx="16" cy="16" rx="12" ry="7"/><ellipse cx="16" cy="15" rx="5" ry="2.2"/>'),
   pyramid: SV('<path d="M16 4 4 24l12 4 12-4z"/><path d="M16 4v24"/>'),
   plane: SV('<path d="M3 20 14 13h15L18 20z"/>'),
+  spray: SV('<path d="M4 13h5v6H4z"/><circle cx="14" cy="16" r="1.3"/><circle cx="19" cy="12" r="1.6"/><circle cx="19" cy="20" r="1.4"/><circle cx="24" cy="9" r="1.8"/><circle cx="25" cy="16" r="2"/><circle cx="24" cy="23" r="1.6"/><circle cx="28.5" cy="12.5" r="1.2"/>'),
 };
 const MODE_IC = {
   pose: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M12 6v7l-4 7M12 13l4 7M7 9l5 1 5-3"/></svg>',
@@ -693,7 +718,7 @@ V.open3D = (opts = {}) => {
   for (const o of S3.objs) { o._gpu = null; o._gtex = null; } tgt = null; R3.dotVao = null; R3.pick = null;
   $$('[data-m]', root).forEach(b => b.onclick = () => setMode(b.dataset.m));
   $$('[data-light]', root).forEach(b => b.onclick = () => addLight(b.dataset.light));
-  $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : {}); if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
+  $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : k === 'spray' ? Object.assign({}, SPRAY0) : {}); if (k === 'spray') { o.color = '#e8f6ff'; o.mat = Object.assign({}, MAT0, { gloss: .98, glass: 1, ior: 1.33 }); } if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
   $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.vene,.fbx,.obj,.mtl,.glb,.gltf,.bin,.dae,.blend,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
   root.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
   root.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const fs = [...(e.dataTransfer?.files || [])]; if (fs.length) importFiles(fs); });
@@ -881,6 +906,7 @@ function panel() {
     ${row('Width', 's0', .05, 6, .05, o.scl[0])}${row('Height', 's1', .05, 6, .05, o.scl[1])}${row('Depth', 's2', .05, 6, .05, o.scl[2])}
     ${row('Spin', 'r1', -180, 180, 1, o.rot[1], '°')}${row('Tip', 'r0', -180, 180, 1, o.rot[0], '°')}${row('Roll', 'r2', -180, 180, 1, o.rot[2], '°')}
     ${o.kind === 'extrude' ? row('Thickness', 'depth', .02, 3, .01, o.params.depth) : ''}
+    ${o.kind === 'spray' ? (() => { const P = Object.assign({}, SPRAY0, o.params); return `<h3>Water spray</h3>${row('Droplets', 'sp_n', 10, 1500, 10, P.n)}${row('Spread', 'sp_spread', 2, 90, 1, P.spread, '°')}${row('Reach', 'sp_reach', .2, 5, .05, P.reach)}${row('Drop size', 'sp_size', .004, .08, .002, P.size)}${row('Size variety', 'sp_vary', 0, .95, .05, P.vary)}${row('Fall (gravity)', 'sp_fall', 0, 2, .05, P.fall)}${row('Fine mist', 'sp_mist', 0, 2, .05, P.mist)}<div class="row2"><button class="hb" data-a="spSeed">Shuffle droplets</button></div><p class="hint">The spray leaves the small dot and flies along the red X arrow. Turn it with the rings in Turn mode. Droplets are clear water (Glass material): they bend light in the realistic render.</p>`; })() : ''}
     <div class="row2"><button class="hb" data-a="ground">Sit on floor</button><button class="hb" data-a="resetXf">Reset turn &amp; size</button></div>`;
   }
   h += `<h3>Look</h3>${seg3('style', L.style, [['soft', 'Soft'], ['toon', 'Toon'], ['flat', 'Flat'], ['wire', 'Wire']])}
@@ -918,7 +944,7 @@ function panel() {
       else if (so && so.kind === 'light' && ['lpow', 'lang', 'lsize'].includes(k)) { begin(); so.params = Object.assign({}, so.params, { [{ lpow: 'power', lang: 'angle', lsize: 'size' }[k]]: v }); }
       else if (so && ['mgloss', 'mmetal', 'mglass', 'mglow'].includes(k)) { begin(); so.mat = Object.assign(matOf(so), { [k.slice(1)]: v }); }
       else if (k === 'bsize' || k === 'bop') { const b = V.brushById(V.toolBrush.brush); if (b) { b[k === 'bsize' ? 'size' : 'opacity'] = v; V.ui && V.ui.syncSliders && V.ui.syncSliders(); } }
-      else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
+      else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k.startsWith('sp_') && so.kind === 'spray') { so.params = Object.assign({}, SPRAY0, so.params, { [k.slice(3)]: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
       req();
     };
     i.onchange = () => { commit(); if (k === 'ph') panel(); };
@@ -949,6 +975,7 @@ function addLight(type) {
 function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
 function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
+  spSeed: () => { const o = selObj(); if (o && o.kind === 'spray') change(() => { o.params = Object.assign({}, SPRAY0, o.params, { seed: 1 + Math.floor(Math.random() * 99999) }); o._ver++; }); },
   texView: () => { const o = selObj(); if (o && texShown(o)) texViewer(o); else V.hud('This shape has no texture image, only colors'); },
   texHide: () => { const o = selObj(); if (!o) return; change(() => { o.texHide = !o.texHide; }); V.hud(o.texHide ? 'Texture hidden' : 'Texture shown'); },
   texSave: () => { const o = selObj(), t = o && texShown(o); if (!t) { V.hud('No texture image to save'); return; } const c = t.toBlob ? t : (() => { const n = mk(t.width, t.height); cx(n).drawImage(t, 0, 0); return n; })(); c.toBlob(b => V.saveFile(`${o.name.replace(/[^\w\- ]+/g, '').trim() || 'texture'} texture.png`, b), 'image/png'); },

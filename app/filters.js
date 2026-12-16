@@ -16,7 +16,62 @@ const conv = (im, k, bias = 0, keepAlpha = true) => { const s = copy(im).data, d
 const heightMap = (im, soft) => { const w = im.width, h = im.height, d = im.data, g = new ImageData(w, h), o = g.data; for (let i = 0; i < d.length; i += 4) { const v = lum(d[i], d[i + 1], d[i + 2]) * d[i + 3] / 255; o[i] = o[i + 1] = o[i + 2] = v; o[i + 3] = 255; } if (soft > 0) V.blurImageData(g, soft); const H = new Float32Array(w * h); for (let i = 0; i < H.length; i++) H[i] = o[i * 4] / 255; return H; };
 const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
+/* ---------- water: one droplet = a little lens (flips and magnifies what is behind it), a dark rim, a bright glint and a soft shadow ---------- */
+const rng = (seed) => { let t = (seed * 2654435761) >>> 0 || 1; return () => { t += 0x6D2B79F5; let r = Math.imul(t ^ t >>> 15, 1 | t); r ^= r + Math.imul(r ^ r >>> 7, 61 | r); return ((r ^ r >>> 14) >>> 0) / 4294967296; }; };
+const gauss = (R) => (R() + R() + R() - 1.5) / .5;
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+/* drops: [{x, y, r, ang, st}] ang = stretch direction (radians), st = stretch (1 = round) */
+function renderDrops(im, drops, o) {
+  const w = im.width, h = im.height, d = im.data, src = new Uint8ClampedArray(d), L = [-.55, -.7];
+  // soft shadows first (light from the top left, so shadows fall to the lower right)
+  if (o.shadow > 0) for (const q of drops) {
+    const sx = q.x - L[0] * q.r * .45, sy = q.y - L[1] * q.r * .45, R2 = q.r * 1.15, x0 = Math.max(0, sx - R2 * q.st | 0), x1 = Math.min(w - 1, sx + R2 * q.st + 1 | 0), y0 = Math.max(0, sy - R2 * q.st | 0), y1 = Math.min(h - 1, sy + R2 * q.st + 1 | 0);
+    const ca = Math.cos(q.ang), sa = Math.sin(q.ang);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const dx = x - sx, dy = y - sy, u = (dx * ca + dy * sa) / q.st, v = -dx * sa + dy * ca, dd = Math.hypot(u, v) / R2; if (dd >= 1) continue;
+      const a = o.shadow * .32 * (1 - sstep(.45, 1, dd)), i = (y * w + x) * 4; d[i] *= 1 - a; d[i + 1] *= 1 - a; d[i + 2] *= 1 - a; d[i + 3] = Math.max(d[i + 3], a * 255 * .8); }
+  }
+  const base = new Uint8ClampedArray(d);
+  for (const q of drops) {
+    const R2 = q.r * Math.max(1, q.st), x0 = Math.max(0, q.x - R2 - 1 | 0), x1 = Math.min(w - 1, q.x + R2 + 1 | 0), y0 = Math.max(0, q.y - R2 - 1 | 0), y1 = Math.min(h - 1, q.y + R2 + 1 | 0), ca = Math.cos(q.ang), sa = Math.sin(q.ang);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const dx = x + .5 - q.x, dy = y + .5 - q.y; let u = (dx * ca + dy * sa) / q.st, v = -dx * sa + dy * ca; u /= q.r; v /= q.r; const dd = Math.hypot(u, v); if (dd >= 1) continue;
+      const edge = clamp((1 - dd) * q.r * 1.4, 0, 1), hgt = Math.sqrt(1 - dd * dd);
+      // screen-space version of the local offset, for the lens
+      const lx = (u * q.st * ca - v * sa) * q.r, ly = (u * q.st * sa + v * ca) * q.r, k = o.refr * (.55 + .45 * (1 - hgt));
+      const s2 = at(src, w, h, q.x - lx * k, q.y - ly * k), i = (y * w + x) * 4;
+      const sv = (lx * L[0] + ly * L[1]) / q.r; // -1 lit side ... +1 far side
+      const lift = 1 + .22 * clamp(-sv, -1, 1) * -1 * .9 + .12 * hgt; // a bit brighter where light gathers (far side)
+      let r = src[s2] * lift, g = src[s2 + 1] * lift, b = src[s2 + 2] * lift * 1.02, a = Math.max(src[s2 + 3], 70 + 60 * (1 - hgt));
+      if (src[s2 + 3] < 30) { r = 205; g = 220; b = 232; } // over nothing: clear water tint
+      // dark rim, darker on the lit side
+      const rim = sstep(.62, 1, dd) * (.3 + .3 * clamp(-sv, 0, 1)) * o.rim;
+      r *= 1 - rim; g *= 1 - rim; b *= 1 - rim * .85; a = Math.max(a, rim * 255);
+      // glints: a main one toward the light and a faint one on the far side
+      const gx = u * q.st, gy = v; // not exact for stretched drops, close enough
+      const hl = (1 - sstep(.06, .26, Math.hypot(lx / q.r + .36, ly / q.r + .42))) * o.shine + (1 - sstep(.03, .16, Math.hypot(lx / q.r - .3, ly / q.r - .5))) * o.shine * .35;
+      r += (255 - r) * clamp(hl, 0, 1); g += (255 - g) * clamp(hl, 0, 1); b += (255 - b) * clamp(hl, 0, 1); a = Math.max(a, clamp(hl, 0, 1) * 255);
+      const m = edge * o.op; d[i] = base[i] + (r - base[i]) * m; d[i + 1] = base[i + 1] + (g - base[i + 1]) * m; d[i + 2] = base[i + 2] + (b - base[i + 2]) * m; d[i + 3] = base[i + 3] + (Math.min(255, a) - base[i + 3]) * m;
+    }
+  }
+}
+
 V.FILTERS = {
+  /* ----- water ----- */
+  drops: { g: 'Water', t: 'Water droplets', f: [['n', 'Amount', 5, 800, 120], ['sz', 'Drop size', .3, 10, 3, .1], ['var', 'Size variety', 0, 100, 70], ['refr', 'Refraction (lens)', 0, 1.5, .8, .05], ['shine', 'Shine', 0, 150, 100], ['shadow', 'Shadow', 0, 100, 50], ['drip', 'Running down', 0, 100, 15], ['seed', 'Shuffle', 1, 999, 7]],
+    px: (im, v) => { const R = rng(v.seed | 0), w = im.width, h = im.height, m = Math.min(w, h), area = w * h / 1e6, n = Math.round(v.n * Math.max(.25, Math.min(6, area))), drops = [];
+      for (let i = 0; i < n; i++) { const big = Math.pow(R(), 2.2), r = Math.max(1.5, m * v.sz / 100 * (1 - v.var / 100 * (1 - big))); drops.push({ x: R() * w, y: R() * h, r, ang: Math.PI / 2, st: 1 + v.drip / 100 * R() * .8 }); }
+      drops.sort((a, b) => a.r - b.r); renderDrops(im, drops, { refr: v.refr, shine: v.shine / 100, shadow: v.shadow / 100, rim: 1, op: 1 }); } },
+  spray: { g: 'Water', t: 'Water spray (spray bottle)', f: [['x', 'Nozzle left – right %', -20, 120, 10], ['y', 'Nozzle top – bottom %', -20, 120, 50], ['a', 'Direction', -180, 180, 0], ['sp', 'Spread', 3, 120, 35], ['reach', 'Reach %', 10, 160, 80], ['n', 'Droplets', 10, 3000, 700], ['sz', 'Drop size', .2, 4, 1, .05], ['mist', 'Mist', 0, 100, 55], ['streak', 'Motion streaks', 0, 100, 35], ['seed', 'Shuffle', 1, 999, 3]],
+    px: (im, v) => { const R = rng(v.seed | 0), w = im.width, h = im.height, m = Math.min(w, h), ox = v.x / 100 * w, oy = v.y / 100 * h, a0 = v.a * Math.PI / 180, sp = v.sp * Math.PI / 180, reach = v.reach / 100 * Math.max(w, h), drops = [];
+      // mist: a soft fan of fine spray, brightest near the nozzle
+      if (v.mist > 0) { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'), mN = Math.round(260 * v.mist / 100 + 40);
+        for (let i = 0; i < mN; i++) { const t = Math.pow(R(), .8), an = a0 + gauss(R) * sp * .32, dist = t * reach * .85, x = ox + Math.cos(an) * dist, y = oy + Math.sin(an) * dist, rr = (8 + t * 70) * m / 1000 * (.6 + R()), al = (1 - t) * .05 * v.mist / 100 + .01;
+          const gr = g.createRadialGradient(x, y, 0, x, y, rr); gr.addColorStop(0, `rgba(255,255,255,${al})`); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(x - rr, y - rr, rr * 2, rr * 2); }
+        g.fillStyle = 'rgba(255,255,255,.55)'; for (let i = 0; i < 1800 * v.mist / 100; i++) { const t = Math.pow(R(), .7), an = a0 + gauss(R) * sp * .35, dist = t * reach, x = ox + Math.cos(an) * dist, y = oy + Math.sin(an) * dist, s3 = Math.max(.6, m / 1400 * (.5 + R())); g.globalAlpha = (1 - t) * .9; g.fillRect(x, y, s3, s3); }
+        const md = g.getImageData(0, 0, w, h).data, d = im.data; for (let i = 0; i < d.length; i += 4) { const al = md[i + 3] / 255; if (!al) continue; d[i] += (255 - d[i]) * al; d[i + 1] += (255 - d[i + 1]) * al; d[i + 2] += (255 - d[i + 2]) * al; d[i + 3] = Math.max(d[i + 3], al * 255); } }
+      for (let i = 0; i < v.n; i++) { const t = Math.pow(R(), .6), an = a0 + gauss(R) * sp * .3, dist = t * reach, r = Math.max(1, m * v.sz / 100 * .75 * (.25 + .9 * t) * (.4 + R() * .9));
+        drops.push({ x: ox + Math.cos(an) * dist, y: oy + Math.sin(an) * dist, r, ang: an, st: 1 + v.streak / 100 * 3 * (1 - t) * R() }); }
+      drops.sort((a, b) => a.r - b.r); renderDrops(im, drops, { refr: .7, shine: 1, shadow: .25, rim: .9, op: 1 }); } },
   /* ----- colour ----- */
   levels: { g: 'Color', t: 'Levels', f: [['lo', 'Shadows (black point)', 0, 250, 0], ['hi', 'Highlights (white point)', 5, 255, 255], ['gm', 'Midtones', .2, 3, 1, .05]], px: (im, v) => { const lo = v.lo, hi = Math.max(lo + 1, v.hi), t = new Uint8ClampedArray(256); for (let i = 0; i < 256; i++) t[i] = Math.pow(clamp((i - lo) / (hi - lo), 0, 1), 1 / v.gm) * 255; each(im, (r, g, b) => [t[r], t[g], t[b]]); } },
   exposure: { g: 'Color', t: 'Exposure', f: [['e', 'Exposure (stops)', -3, 3, 0, .05], ['o', 'Offset', -50, 50, 0]], px: (im, v) => { const k = Math.pow(2, v.e); each(im, (r, g, b) => [r * k + v.o, g * k + v.o, b * k + v.o]); } },
