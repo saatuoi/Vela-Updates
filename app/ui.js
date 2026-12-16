@@ -379,19 +379,20 @@ const flipAll = (h) => {
 const thumbFor = (src, c) => { const g = cx(c); g.clearRect(0, 0, c.width, c.height); const k = Math.min(c.width / src.width, c.height / src.height), w = src.width * k, h = src.height * k; g.drawImage(src, (c.width - w) / 2, (c.height - h) / 2, w, h); };
 const renderLayers = () => {
   const p = $('#p-layers'), f = V.frame(), cur = V.layer(), d = V.doc;
-  const rows = f.layers.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => `<div class="layer${i === f.li ? ' on' : ''}${l.clip ? ' clip' : ''}" data-i="${i}"><input type="checkbox" ${l.visible ? 'checked' : ''} title="Visible" aria-label="Visible"><canvas width="104" height="80"></canvas><div><div class="nm">${esc(l.name)}</div><div class="md">${esc((V.BLENDS.find(b => b[0] === l.blend) || [, ''])[1])} · ${Math.round(l.opacity * 100)}%${l.alphaLock ? '<span class="tag">α</span>' : ''}${l.clip ? '<span class="tag">clip</span>' : ''}${l.locked ? '<span class="tag">lock</span>' : ''}</div></div></div>`).join('');
+  const rows = f.layers.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => `<div class="layer${i === f.li ? ' on' : ''}${l.clip ? ' clip' : ''}" data-i="${i}"><input type="checkbox" ${l.visible ? 'checked' : ''} title="Visible" aria-label="Visible"><canvas width="104" height="80"></canvas><div><div class="nm">${l.s3d ? '<b style="font-size:10px;background:var(--acc);color:#fff;border-radius:4px;padding:1px 4px;margin-right:4px">3D</b>' : ''}${esc(l.name)}</div><div class="md">${esc((V.BLENDS.find(b => b[0] === l.blend) || [, ''])[1])} · ${Math.round(l.opacity * 100)}%${l.alphaLock ? '<span class="tag">α</span>' : ''}${l.clip ? '<span class="tag">clip</span>' : ''}${l.locked ? '<span class="tag">lock</span>' : ''}</div></div></div>`).join('');
   p.innerHTML = `<div class="row"><button class="btn pri" data-l="add">+ Layer</button><button class="btn" data-l="dup">Duplicate</button><button class="btn" data-l="del">Delete</button><button class="btn" data-l="merge">Merge down</button></div>
   <div class="lprops"><label class="field"><span>Opacity</span><input type="range" id="lOp" min="0" max="100" value="${Math.round(cur.opacity * 100)}"><output>${Math.round(cur.opacity * 100)}</output></label>
   <label class="field"><span>Blend mode</span><select id="lBl">${V.BLENDS.map(([v, n]) => `<option value="${v}"${v === cur.blend ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
   <div class="row"><button class="btn${cur.alphaLock ? ' pri' : ''}" data-l="alpha">Alpha lock</button><button class="btn${cur.clip ? ' pri' : ''}" data-l="clip">Clipping mask</button><button class="btn${cur.locked ? ' pri' : ''}" data-l="lock">Lock</button></div>
-  <div class="row"><button class="btn" data-l="up">Move up</button><button class="btn" data-l="down">Move down</button><button class="btn" data-l="rename">Rename</button><button class="btn" data-l="clear">Clear</button></div></div>
+  <div class="row"><button class="btn" data-l="up">Move up</button><button class="btn" data-l="down">Move down</button><button class="btn" data-l="rename">Rename</button><button class="btn" data-l="clear">Clear</button></div>
+  ${cur.s3d ? '<div class="row"><button class="btn pri" data-l="edit3d" title="Reopen the 3D scene this layer came from: change the view, pose or lights, then update the layer">✎ Edit 3D scene</button></div>' : ''}</div>
   ${rows}
   <div class="layer" style="grid-template-columns:22px 52px 1fr"><input type="checkbox" id="bgVis" ${d.bgVisible ? 'checked' : ''} title="Show background"><input type="color" id="bgCol" value="${d.bg}" style="width:52px;height:40px;border:0;background:none;padding:0" aria-label="Background color"><div class="nm">Background color</div></div>`;
   $$('.layer[data-i]', p).forEach(el => {
     const i = +el.dataset.i, l = f.layers[i];
     thumbFor(l.c, el.querySelector('canvas'));
     el.onclick = (e) => { if (e.target.tagName === 'INPUT') return; if (V.float) V.applyFloat(); f.li = i; renderLayers(); };
-    el.ondblclick = () => ACTL.rename();
+    el.ondblclick = () => l.s3d && V.edit3DLayer ? V.edit3DLayer(l) : ACTL.rename();
     el.querySelector('input').onchange = (e) => { V.structOp('visibility', () => { l.visible = e.target.checked; }); };
   });
   $$('[data-l]', p).forEach(b => b.onclick = () => ACTL[b.dataset.l]());
@@ -403,6 +404,7 @@ const renderLayers = () => {
   $('#bgCol').oninput = (e) => { d.bg = e.target.value; V.req(); };
 };
 const ACTL = {
+  edit3d: () => { const l = V.layer(); if (l.s3d && V.edit3DLayer) V.edit3DLayer(l); },
   add: () => V.structOp('add layer', () => { const f = V.frame(); f.layers.splice(f.li + 1, 0, V.newLayer()); f.li++; }),
   dup: () => V.structOp('duplicate layer', () => { const f = V.frame(); f.layers.splice(f.li + 1, 0, V.cloneLayer(V.layer())); f.li++; }),
   del: () => { const f = V.frame(); if (f.layers.length < 2) { pixelEdit('clear', (l, g) => g.clearRect(0, 0, l.c.width, l.c.height)); return; } V.structOp('delete layer', () => { f.layers.splice(f.li, 1); f.li = Math.max(0, f.li - 1); }); },

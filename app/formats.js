@@ -250,7 +250,7 @@ V.saveProject = async () => {
   const d = V.doc, entries = [], meta = { app: 'Vela', version: 1, w: d.w, h: d.h, bg: d.bg, bgVisible: d.bgVisible, fps: d.fps, onion: d.onion, onionA: d.onionA, loop: d.loop, fi: d.fi, name: d.name, dpi: d.dpi || 132, frames: [] };
   for (let f = 0; f < d.frames.length; f++) {
     const fr = d.frames[f], fm = { hold: fr.hold, li: fr.li, layers: [] };
-    for (let l = 0; l < fr.layers.length; l++) { const ly = fr.layers[l], file = `layers/f${f}_l${l}.png`; entries.push({ name: file, data: await toPng(ly.c) }); fm.layers.push({ name: ly.name, opacity: ly.opacity, blend: ly.blend, visible: ly.visible, alphaLock: ly.alphaLock, clip: ly.clip, locked: ly.locked, file }); }
+    for (let l = 0; l < fr.layers.length; l++) { const ly = fr.layers[l], file = `layers/f${f}_l${l}.png`; entries.push({ name: file, data: await toPng(ly.c) }); fm.layers.push({ name: ly.name, opacity: ly.opacity, blend: ly.blend, visible: ly.visible, alphaLock: ly.alphaLock, clip: ly.clip, locked: ly.locked, file }); if (ly.s3d && V.scene3dSaveAt) { const pre = `l3d/f${f}_l${l}/`, sf = await V.scene3dSaveAt(toPng, ly.s3d.scene, pre); if (sf) { entries.push(...sf); fm.layers[fm.layers.length - 1].s3d = { pre, mode: ly.s3d.mode }; } } }
     meta.frames.push(fm);
   }
   if (V.scene3dSave) { const sc = await V.scene3dSave(toPng); if (sc) entries.push(...sc); }
@@ -269,6 +269,7 @@ V.loadProject = async (buf) => {
     for (const lm of fm.layers) {
       const l = V.newLayer(lm.name); Object.assign(l, { opacity: lm.opacity, blend: lm.blend, visible: lm.visible, alphaLock: !!lm.alphaLock, clip: !!lm.clip, locked: !!lm.locked });
       if (files[lm.file]) { const img = await createImageBitmap(new Blob([await files[lm.file].get()], { type: 'image/png' })); cx(l.c).drawImage(img, 0, 0); }
+      if (lm.s3d && V.scene3dParseAt) { try { l.s3d = { scene: await V.scene3dParseAt(files, lm.s3d.pre), mode: lm.s3d.mode }; } catch (e) { console.warn('3D layer scene', e); } }
       fr.layers.push(l);
     }
     if (!fr.layers.length) fr.layers.push(V.newLayer());

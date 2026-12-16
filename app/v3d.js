@@ -506,6 +506,9 @@ function drawScene(t, cam, opts) {
     if (L.hidden || L.style === 'wire') { gl.depthFunc(gl.GREATER); lines(G, m, w * .8, [col[0], col[1], col[2], .28]); gl.depthFunc(gl.LEQUAL); }
     lines(G, m, w, col);
   }
+  // ink lines on surfaces
+  { const u = P.line.u; gl.useProgram(P.line.p); gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform2fv(u.uRes, res);
+    for (const o of objs) { if (!o.inks || !o.inks.length) continue; const m = modelOf(o); gl.uniformMatrix4fv(u.uM, false, m); for (const x of inkVaos(o)) { gl.uniform1f(u.uW, x.w * lw); gl.uniform4fv(u.uC, x.col); gl.bindVertexArray(x.L.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, x.n); } } }
   // build points
   if (opts.editing && S3.mode === 'build') {
     const o = opts.editing, pts = o.params.pts; if (pts.length) {
@@ -593,6 +596,7 @@ const ADD_ICONS = {
   plane: SV('<path d="M3 20 14 13h15L18 20z"/>'),
 };
 const MODE_IC = {
+  pose: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M12 6v7l-4 7M12 13l4 7M7 9l5 1 5-3"/></svg>',
   sculpt: '<svg class="i" viewBox="0 0 24 24"><path d="M4 20c2-5 5-6 8-6s5-3 5-6"/><path d="M15 4l5 5-3 3-5-5z"/><path d="M4 20h6"/></svg>',
   view: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12c3-6 15-6 18 0M3 12c3 6 15 6 18 0"/></svg>',
   move: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3 9 6m3-3 3 3M12 21l-3-3m3 3 3-3M3 12l3-3m-3 3 3 3M21 12l-3-3m3 3-3 3"/></svg>',
@@ -602,8 +606,9 @@ const MODE_IC = {
   erase: '<svg class="i" viewBox="0 0 24 24"><path d="m7 21-4-4L15 5l6 6-10 10z"/><path d="M7 21h14"/></svg>',
   build: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="16" r="2"/><path d="M6.2 16.4 11 6.8M13 6.8l5 7.4M7 18l10-1.6"/></svg>',
 };
-const MODES = [['view', 'View'], ['move', 'Move'], ['turn', 'Turn'], ['size', 'Size'], ['sculpt', 'Sculpt'], ['paint', 'Paint'], ['erase', 'Erase'], ['build', 'Build']];
+const MODES = [['view', 'View'], ['move', 'Move'], ['turn', 'Turn'], ['size', 'Size'], ['sculpt', 'Sculpt'], ['pose', 'Pose'], ['paint', 'Paint'], ['erase', 'Erase'], ['build', 'Build']];
 const TIPS = {
+  pose: 'Turn on Add joints and tap the model to place joints inside it (each joins the selected one) · then drag a joint to bend that part',
   sculpt: 'Drag on a shape to sculpt it · Shift = smooth · Alt = dig in · fingers orbit when Pencil-only is on',
   view: 'Drag to orbit · two fingers or right-drag to pan · pinch or scroll to zoom · tap a shape to select it, then drag its arrows to move it',
   move: 'Drag an arrow to move along X (left/right), Y (up/down) or Z (front/back) · hold Shift for fine steps · or drag the shape itself across the floor',
@@ -635,7 +640,7 @@ const frameRect = () => { const r = canvas.getBoundingClientRect(), d = V.doc, a
 const placeFrame = () => { const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
 
 /* ---------- history (inside the 3D workspace) ---------- */
-const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, mat: o.mat || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
+const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
 let pendingBefore = null;
 const begin = () => { if (!pendingBefore) pendingBefore = { s: snapState(), sel: S3.sel && S3.sel.id }; };
 const commit = () => {
@@ -646,9 +651,11 @@ const commit = () => {
 const change = (fn) => { begin(); fn(); commit(); panel(); req(); };
 function restore(st) {
   const arr = JSON.parse(st.s), old = ALL;
-  S3.objs = arr.map(a => { const o = old.get(a.id); if (o) { const geoSame = JSON.stringify(o.params) === JSON.stringify(a.params) && o.kind === a.kind; Object.assign(o, a); if (!a.parent) delete o.parent; if (!geoSame) o._ver++; return o; } return Object.assign({ tex: null, _ver: 1 }, a); });
+  S3.objs = arr.map(a => { const o = old.get(a.id); if (o) { const geoSame = JSON.stringify(o.params) === JSON.stringify(a.params) && o.kind === a.kind; Object.assign(o, a); if (!a.parent) delete o.parent; if (!a.rig) delete o.rig; o._inkVer = (o._inkVer || 0) + 1; if (!geoSame) o._ver++; return o; } return Object.assign({ tex: null, _ver: 1 }, a); });
   for (const o of S3.objs) ALL.set(o.id, o);
-  S3.sel = S3.objs.find(o => o.id === st.sel) || null; S3.bsel = -1; panel(); req();
+  S3.sel = S3.objs.find(o => o.id === st.sel) || null; S3.bsel = -1;
+  for (const o of S3.objs) if (o.kind === 'model' && (o.rig || S3.models.get(o.params.model)?.rest)) { const M = S3.models.get(o.params.model); if (M) M._rig = null; if (o.rig) applyPose(o); else if (M && M.rest) { M.geo.pos.set(M.rest); M.geo.nrm.set(M.restN); M.rest = null; o._ver++; } }
+  panel(); req();
 }
 const syncHist = () => { if (!root) return; $('[data-h=undo]', root).disabled = !hist.length; $('[data-h=redo]', root).disabled = !redo.length; };
 const undo = () => { const h = hist.pop(); if (!h) return; h.undo(); redo.push(h); syncHist(); };
@@ -682,6 +689,7 @@ V.open3D = (opts = {}) => {
   $('[data-h=place]', root).onclick = () => place(false);
   $('[data-h=guide]', root).onclick = () => place(true);
   hist = []; redo = []; syncHist();
+  if (S3.editLayer) { $('[data-h=place]', root).textContent = 'Update layer'; $('[data-h=guide]', root).style.display = 'none'; $('h2', root).textContent = '3D · ' + S3.editLayer.name; }
   bindView();
   if (!S3.objs.length && !opts.add && !opts.empty) { addObj('cube'); }
   if (opts.add) addFrom(opts.add);
@@ -694,7 +702,9 @@ function close3D() {
   removeEventListener('resize', req); removeEventListener('keydown', onKey, true);
   for (const o of S3.objs) { o._gpu = null; o._gtex = null; }
   const lose = gl && gl.getExtension('WEBGL_lose_context'); freeTarget(tgt); tgt = null; R3.pick = null; if (lose) lose.loseContext();
-  R3.gl = null; gl = null; root.remove(); root = null; canvas = null; V.emit('hist'); V.req();
+  R3.gl = null; gl = null; root.remove(); root = null; canvas = null;
+  if (S3.editLayer) { S3.editLayer = null; if (S3.stash) { installScene(S3.stash, true); S3.stash = null; } }
+  V.emit('hist'); V.req();
 }
 V.close3D = close3D;
 async function importFiles(fs) {
@@ -705,7 +715,7 @@ async function importFiles(fs) {
     for (const r of res) {
       const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       S3.models.set(id, { geo: r.geo, atlas: r.atlas, name: r.name });
-      let o; change(() => { o = addObj('model', { model: id }, { name: r.name.slice(0, 40) || 'Model', color: '#ffffff' }); o.pos[1] = 0; if (r.atlas) { o.tex = mk(S3.texSize, S3.texSize); cx(o.tex).drawImage(r.atlas, 0, 0); } });
+      let o; change(() => { o = addObj('model', { model: id }, { name: r.name.slice(0, 40) || 'Model', color: '#ffffff' }); o.pos[1] = 0; o.players = []; if (r.atlas) { o.tex = mk(S3.texSize, S3.texSize); cx(o.tex).drawImage(r.atlas, 0, 0); } });
       S3.cam.tgt = [o.pos[0], .6, o.pos[2]];
       V.hud(`Imported ${r.name} (${r.tris.toLocaleString()} triangles)`);
       if (r.missing.length) V.modal(`<h2>Some textures are missing</h2><p>${esc(r.name)} uses ${r.missing.map(esc).join(', ')}. Import again and select those image files together with the model (or put everything in a .zip).</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal);
@@ -748,11 +758,20 @@ function panel() {
   ${S3.inGroup ? `<div class="row2"><button class="hb" data-a="leaveGroup">Done editing group</button></div>` : ''}
   <div class="row2"><button class="hb" data-a="exportDlg">Export 3D…</button></div>`;
   if (m === 'paint' || m === 'erase') {
-    const b = V.curBrush ? V.brushById(V.toolBrush.brush) : null;
-    h += `<h3>${m === 'paint' ? 'Paint' : 'Erase'}</h3><p class="hint">Brush: <b>${esc(b ? b.name : '')}</b> (change it in Vela's brush library).</p>
-    ${row('Size', 'bsize', 1, 300, 1, b ? Math.min(300, Math.round(b.size)) : 20, 'px')}${row('Opacity', 'bop', .05, 1, .05, b ? b.opacity : 1)}
+    const b = V.curBrush ? V.brushById(V.toolBrush.brush) : null, tl = S3.ptool || 'brush', pm = S3.pmirror || [false, false, false];
+    h += `<h3>${m === 'paint' ? 'Paint' : 'Erase'}</h3>${seg3('ptool', tl, [['brush', 'Brush'], ['ink', 'Ink lines'], ['smudge', 'Smudge'], ['blur', 'Blur'], ['fill', 'Fill']])}
+    ${tl === 'ink' ? `${row('Line width', 'inkW', 1, 14, .5, S3.inkW || 3, 'px')}<p class="hint">${m === 'erase' ? 'Tap a line to remove it.' : 'Draw crisp lines that stick to the surface and stay sharp at any zoom.'}</p>${o && o.inks && o.inks.length ? '<div class="row2"><button class="hb" data-a="inkClear">Remove all lines on this shape</button></div>' : ''}`
+      : tl === 'fill' ? `<p class="hint">${m === 'erase' ? 'Tap a shape to clear its paint layer.' : 'Tap a shape to fill its paint layer with the color.'}</p>`
+      : `<p class="hint">Brush: <b>${esc(b ? b.name : '')}</b> (change it in Vela's brush library).</p>${row('Size', 'bsize', 1, 300, 1, b ? Math.min(300, Math.round(b.size)) : 20, 'px')}${tl === 'brush' ? row('Opacity', 'bop', .05, 1, .05, b ? b.opacity : 1) : ''}`}
     <div class="row2"><input type="color" data-k="pcolor" value="${V.color}" title="Paint color"><span class="hint" style="margin:0;align-self:center">Paint color</span></div>
-    ${o ? `<div class="row2"><button class="hb" data-a="fillPaint">Fill shape with color</button><button class="hb" data-a="clearPaint">Clear paint</button></div>` : ''}`;
+    ${tl === 'brush' ? `<div class="row2" style="align-items:center"><span class="hint" style="margin:0 6px 0 0">Mirror</span>${['X', 'Y', 'Z'].map((l, k) => `<button class="hb" data-pmir="${k}" style="min-width:38px;${pm[k] ? 'background:var(--acc);color:#fff' : ''}">${l}</button>`).join('')}</div>` : ''}`;
+    if (o && o.kind !== 'light' && o.kind !== 'group') {
+      const L = o.players || [];
+      h += `<h3>Paint layers on ${esc(o.name)}</h3><div class="objs">${L.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => `<button class="ob ${i === (o.pli || 0) ? 'on' : ''}" data-pl="${i}"><span>${esc(l.name)}</span><b class="eye" data-plv="${i}">${l.vis ? '👁' : '–'}</b></button>`).join('') || '<p class="hint">A layer is made when you first paint.</p>'}</div>
+      ${L.length ? row('Layer opacity', 'plop', 0, 1, .05, (L[o.pli || 0] || {}).op ?? 1) : ''}
+      <div class="row2"><button class="hb" data-a="plAdd">＋ Layer</button>${L.length ? '<button class="hb" data-a="plUp">↑</button><button class="hb" data-a="plDown">↓</button><button class="hb" data-a="plRename">Rename</button><button class="hb" data-a="plDel">Delete</button>' : ''}</div>
+      <div class="row2"><button class="hb" data-a="fillPaint">Fill layer with color</button><button class="hb" data-a="clearPaint">Clear layer</button></div>`;
+    }
   }
   if (m === 'build') {
     const pts = o && o.kind === 'built' ? o.params.pts : [];
@@ -762,6 +781,12 @@ function panel() {
     ${S3.bsel >= 0 && pts[S3.bsel] ? `${row('Point height', 'ph', -2, 4, .05, pts[S3.bsel][1])}<div class="row2"><button class="hb" data-a="delPoint">Delete point</button><button class="hb" data-a="stopChain">Stop line</button></div>` : ''}
     <div class="row2"><button class="hb" data-a="newBuilt">Start a new shape</button>${pts.length ? '<button class="hb" data-a="clearBuilt">Clear points</button>' : ''}</div>
     <p class="hint">Tip: raise <b>Floor height</b> to place points higher up, like building a second floor.</p>`;
+  }
+  if (m === 'pose') {
+    const J = o && o.rig ? o.rig.j : [];
+    h += `<h3>Pose</h3><div class="row2"><button class="hb" data-a="rigAdd" style="${S3.rigAdd ? 'background:var(--acc);color:#fff' : ''}">${S3.rigAdd ? '✓ Adding joints' : 'Add joints'}</button>${J.length ? '<button class="hb" data-a="rigReset">Reset pose</button>' : ''}</div>
+    <p class="hint">${o && o.kind !== 'light' ? `${J.length} joints. ` : ''}${S3.rigAdd ? 'Tap inside the model to add joints: start at the body, then tap along each limb. Tap a joint first to branch from it.' : 'Drag a white joint to bend that part. The green joint is the root and stays put.'}</p>
+    ${J.length ? `<div class="row2">${S3.rigSel >= 0 ? '<button class="hb" data-a="rigDel">Delete joint</button>' : ''}<button class="hb" data-a="rigClear">Remove rig</button></div>` : ''}`;
   }
   if (m === 'sculpt') {
     const tris = o && o.kind !== 'group' ? (geoOf(o) || { idx: [] }).idx.length / 3 : 0;
@@ -809,8 +834,10 @@ function panel() {
   sd.innerHTML = h; sd.scrollTop = keepScroll;
   $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; const x = S3.objs.find(q => q.id === +b.dataset.o); if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { const r = rootOf(x); if (S3.multi.has(r.id)) S3.multi.delete(r.id); else S3.multi.add(r.id); S3.sel = r; panel(); req(); return; } S3.multi.clear(); S3.inGroup = x.parent ? rootOf(x).id : 0; S3.sel = x; S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
   $$('[data-vis]', sd).forEach(b => b.onclick = () => { const x = S3.objs.find(q => q.id === +b.dataset.vis); change(() => x.visible = !x.visible); });
-  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else if (n === 'matPreset') { const so = selObj(); if (so) change(() => { so.mat = Object.assign({}, MAT0, MATP[v]); }); return; } else L[n] = v; panel(); req(); });
+  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else if (n === 'ptool') S3.ptool = v; else if (n === 'matPreset') { const so = selObj(); if (so) change(() => { so.mat = Object.assign({}, MAT0, MATP[v]); }); return; } else L[n] = v; panel(); req(); });
   $$('[data-mir]', sd).forEach(b => b.onclick = () => { const k = +b.dataset.mir; SC.mirror[k] = !SC.mirror[k]; panel(); });
+  $$('[data-pmir]', sd).forEach(b => b.onclick = () => { const k = +b.dataset.pmir; S3.pmirror = S3.pmirror || [false, false, false]; S3.pmirror[k] = !S3.pmirror[k]; panel(); });
+  $$('[data-pl]', sd).forEach(b => b.onclick = (e) => { const so = selObj(); if (!so) return; if (e.target.dataset.plv != null) { const l = so.players[+e.target.dataset.plv]; l.vis = !l.vis; PL.comp(so); panel(); return; } so.pli = +b.dataset.pl; panel(); });
   $$('[data-r]', sd).forEach(i => {
     const out = i.nextElementSibling, k = i.dataset.r;
     i.oninput = () => {
@@ -818,7 +845,8 @@ function panel() {
       const so = selObj();
       if (k in L) L[k] = v;
       else if (k === 'buildH') S3.buildH = v;
-      else if (k === 'scR') SC.radius = v; else if (k === 'scS') SC.strength = v;
+      else if (k === 'scR') SC.radius = v; else if (k === 'scS') SC.strength = v; else if (k === 'inkW') S3.inkW = v;
+      else if (k === 'plop' && so && so.players) { const l = so.players[so.pli || 0]; if (l) { l.op = v; PL.comp(so); } }
       else if (k === 'sunPower') L.sunPower = v;
       else if (so && so.kind === 'light' && ['lpow', 'lang', 'lsize'].includes(k)) { begin(); so.params = Object.assign({}, so.params, { [{ lpow: 'power', lang: 'angle', lsize: 'size' }[k]]: v }); }
       else if (so && ['mgloss', 'mmetal', 'mglass', 'mglow'].includes(k)) { begin(); so.mat = Object.assign(matOf(so), { [k.slice(1)]: v }); }
@@ -854,6 +882,11 @@ function addLight(type) {
 function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
 function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
+  rigAdd: () => { S3.rigAdd = !S3.rigAdd; const o = selObj(); if (S3.rigAdd && o && posed(o)) { change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); } panel(); req(); },
+  rigReset: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); },
+  rigDel: () => { const o = selObj(); if (!o || !o.rig || S3.rigSel < 0) return; const kill = new Set([S3.rigSel]); let grew = true; while (grew) { grew = false; o.rig.j.forEach((j, k) => { if (!kill.has(k) && kill.has(j.par)) { kill.add(k); grew = true; } }); }
+    change(() => { const map = []; let n = 0; o.rig.j.forEach((j, k) => { map[k] = kill.has(k) ? -1 : n++; }); o.rig = { j: o.rig.j.filter((_, k) => !kill.has(k)).map(j => ({ p: j.p, par: j.par >= 0 ? map[j.par] : -1 })), q: o.rig.j.filter((_, k) => !kill.has(k)).map(() => [0, 0, 0, 1]) }; S3.rigSel = -1; }); const M = S3.models.get(o.params.model); if (M) M._rig = null; applyPose(o); },
+  rigClear: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); change(() => { delete o.rig; }); const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } S3.rigSel = -1; panel(); },
   lightToggle: () => { const o = selObj(); if (o && o.kind === 'light') change(() => { o.params = Object.assign({}, o.params, { on: !o.params.on }); }); },
   render: () => V.render3DDialog && V.render3DDialog(),
   addDetail, group: groupSel, ungroup, merge: mergeSel, exportDlg: exportDialog,
@@ -867,17 +900,47 @@ const ACTS = {
   ground: () => { const o = selObj(); if (!o) return; change(() => { let lo = 1e9; for (const x of o.kind === 'group' ? allKids(o) : [o]) { const G = gpuOf(x), m = modelOf(x); for (let i = 0; i < G.pos.length; i += 3) lo = Math.min(lo, M4.pt(m, [G.pos[i], G.pos[i + 1], G.pos[i + 2]])[1]); } if (lo < 1e8) o.pos[1] -= lo; }); },
   resetXf: () => { const o = selObj(); if (!o) return; change(() => { o.rot = [0, 0, 0]; o.scl = [1, 1, 1]; }); },
   fillPaint: () => { const o = selObj(); if (!o) return; paintOp(o, (g, s) => { g.fillStyle = V.color; g.fillRect(0, 0, s, s); }); },
-  clearPaint: () => { const o = selObj(); if (!o || !o.tex) return; const M = o.kind === 'model' && S3.models.get(o.params.model); paintOp(o, (g, s) => { g.clearRect(0, 0, s, s); if (M && M.atlas) g.drawImage(M.atlas, 0, 0, s, s); }); },
+  clearPaint: () => { const o = selObj(); if (!o) return; paintOp(o, (g, s) => g.clearRect(0, 0, s, s)); },
+  plAdd: () => { const o = selObj(); if (!o) return; PL.ensure(o); PL.structure(o, () => { const S = o.players[0].c.width; o.players.splice(o.pli + 1, 0, { id: Date.now(), name: 'Paint ' + (o.players.length + 1), c: mk(S, S), vis: true, op: 1 }); o.pli++; }); },
+  plDel: () => { const o = selObj(); if (!o || !o.players || !o.players.length) return; PL.structure(o, () => { o.players.splice(o.pli, 1); o.pli = Math.max(0, o.pli - 1); }); },
+  plUp: () => { const o = selObj(); if (!o || !o.players || o.pli >= o.players.length - 1) return; PL.structure(o, () => { const L = o.players, i = o.pli; [L[i], L[i + 1]] = [L[i + 1], L[i]]; o.pli++; }); },
+  plDown: () => { const o = selObj(); if (!o || !o.players || o.pli <= 0) return; PL.structure(o, () => { const L = o.players, i = o.pli; [L[i], L[i - 1]] = [L[i - 1], L[i]]; o.pli--; }); },
+  plRename: () => { const o = selObj(); const l = o && o.players && o.players[o.pli]; if (!l) return; const n = prompt('Name this paint layer', l.name); if (n && n.trim()) { l.name = n.trim().slice(0, 30); panel(); } },
+  inkClear: () => { const o = selObj(); if (o && o.inks && o.inks.length) change(() => { o.inks = []; o._inkVer = (o._inkVer || 0) + 1; }); },
   newBuilt: () => { change(() => { addObj('built', { pts: [], edges: [] }); S3.bsel = -1; }); },
   clearBuilt: () => { const o = selObj(); if (!o || o.kind !== 'built') return; change(() => { o.params = { pts: [], edges: [] }; o._ver++; S3.bsel = -1; }); },
   stopChain: () => { S3.bsel = -1; panel(); req(); },
   ...Object.fromEntries(Object.entries(VIEWS).map(([k, [y, p]]) => [k, () => { S3.cam.yaw = y; S3.cam.pitch = p; req(); }])),
 };
 const ensureTex = (o) => { if (!o.tex) { o.tex = mk(S3.texSize, S3.texSize); } return o.tex; };
+/* paint layers on a shape: o.players (bottom first); o.tex is what you see = the model's own texture + visible layers */
+const PL = {
+  base(o) { if (o.noBase) return null; const M = o.kind === 'model' && S3.models.get(o.params.model); return (M && M.atlas) || null; },
+  ensure(o) {
+    if (!o.players) { o.players = []; if (o.tex) { const c = mk(o.tex.width, o.tex.height); cx(c).drawImage(o.tex, 0, 0); o.players.push({ id: 1, name: 'Paint', c, vis: true, op: 1 }); o.noBase = true; } }
+    if (!o.players.length) { const S = o.tex ? o.tex.width : S3.texSize; o.players.push({ id: Date.now(), name: 'Paint 1', c: mk(S, S), vis: true, op: 1 }); o.pli = 0; }
+    o.pli = clamp(o.pli || 0, 0, o.players.length - 1); return o.players[o.pli];
+  },
+  comp(o, r) {
+    const L = o.players || [], b = PL.base(o); if (!L.length && !b && !o.tex) return;
+    const S = (L[0] && L[0].c.width) || (b && b.width) || (o.tex && o.tex.width) || S3.texSize; if (!o.tex || o.tex.width !== S) { o.tex = mk(S, S); r = null; }
+    const g = cx(o.tex), x = r ? Math.max(0, r.x | 0) : 0, y = r ? Math.max(0, r.y | 0) : 0, w = r ? Math.min(S - x, Math.ceil(r.w) + 2) : S, h = r ? Math.min(S - y, Math.ceil(r.h) + 2) : S; if (w <= 0 || h <= 0) return;
+    g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.clearRect(x, y, w, h);
+    if (b) g.drawImage(b, 0, 0, S, S); for (const l of L) if (l.vis) { g.globalAlpha = l.op; g.drawImage(l.c, 0, 0, S, S); } g.restore();
+    const rr = { x, y, w, h }; o._dirty = r && o._dirty !== true ? (o._dirty ? union(o._dirty, rr) : rr) : true; req();
+  },
+  /* undo for a change to one layer's pixels */
+  record(o, l, before, x, y, w, h) {
+    if (w <= 0 || h <= 0) return; const after = cx(l.c).getImageData(x, y, w, h);
+    hist.push({ undo: () => { cx(l.c).putImageData(before, x, y); PL.comp(o, { x, y, w, h }); }, redo: () => { cx(l.c).putImageData(after, x, y); PL.comp(o, { x, y, w, h }); } }); if (hist.length > 60) hist.shift(); redo = []; syncHist();
+  },
+  /* undo for adding, removing and reordering layers */
+  structure(o, fn) { const before = { L: o.players.slice(), i: o.pli }; fn(); const after = { L: o.players.slice(), i: o.pli }; const set = (s2) => { o.players = s2.L.slice(); o.pli = s2.i; PL.comp(o); panel(); }; hist.push({ undo: () => set(before), redo: () => set(after) }); redo = []; syncHist(); PL.comp(o); panel(); },
+};
+const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
 function paintOp(o, fn) {
-  const t = ensureTex(o), g = cx(t), s = t.width, before = g.getImageData(0, 0, s, s);
-  fn(g, s); const after = g.getImageData(0, 0, s, s); o._dirty = true;
-  hist.push({ undo: () => { cx(o.tex = o.tex || ensureTex(o)).putImageData(before, 0, 0); o._dirty = true; req(); }, redo: () => { cx(o.tex).putImageData(after, 0, 0); o._dirty = true; req(); } }); redo = []; syncHist(); req();
+  const l = PL.ensure(o), g = cx(l.c), s = l.c.width, before = g.getImageData(0, 0, s, s);
+  fn(g, s); PL.record(o, l, before, 0, 0, s, s); PL.comp(o);
 }
 
 /* ---------- picking ---------- */
@@ -1005,14 +1068,16 @@ function projectPaint() {
     const G = gpuOf(o), m = modelOf(o);
     // 1. stroke laid onto this surface's texture layout (with a 1-texel spill so seams don't show)
     gl.bindFramebuffer(gl.FRAMEBUFFER, P3.suvFb); gl.viewport(0, 0, S3.texSize, S3.texSize); gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); gl.disable(gl.CULL_FACE);
     gl.useProgram(R3.Puv.p); const u = R3.Puv.u;
     gl.uniformMatrix4fv(u.uM, false, m); gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform1f(u.uNear, cam.near); gl.uniform1f(u.uFar, cam.far); gl.uniform1i(u.uOrtho, cam.ortho ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, P3.stex); gl.uniform1i(u.uStroke, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, P3.dep); gl.uniform1i(u.uDepth, 1);
     gl.bindVertexArray(G.vao); const px = 2 / S3.texSize;
-    for (const [dx, dy] of (P3.final ? [[px, 0], [-px, 0], [0, px], [0, -px], [0, 0]] : [[0, 0]])) { gl.uniform2f(u.uShift, dx, dy); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
-    gl.bindVertexArray(null);
+    for (const f of paintMirrors()) { gl.uniformMatrix4fv(u.uM, false, M4.mul(m, M4.sc(...f)));
+      for (const [dx, dy] of (P3.final ? [[px, 0], [-px, 0], [0, px], [0, -px], [0, 0]] : [[0, 0]])) { gl.uniform2f(u.uShift, dx, dy); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); } }
+    gl.bindVertexArray(null); gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND);
+    if (P3.final) { const SS = S3.texSize, q = new Uint8Array(SS * SS * 4); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, SS, SS, gl.RGBA, gl.UNSIGNED_BYTE, q); E.stroke = q; E.SS = SS; }
     // 2. result = what the surface had + the stroke (or minus it, when erasing)
     gl.bindFramebuffer(gl.FRAMEBUFFER, E.fb); gl.viewport(0, 0, E.TS, E.TS); gl.useProgram(R3.Pcopy.p);
     const keep = o._ptex; o._ptex = null; const base = o.tex ? texOf(o) : null; o._ptex = keep; // the surface as it was before this stroke
@@ -1031,22 +1096,144 @@ function endPaint() {
   P3.dirty = true; P3.final = true; P3.newBox = P3.box; projectPaint();
   const S = P3; P3 = null;
   for (const [o, E] of S.objs) {
-    const TS = E.TS, px = new Uint8Array(TS * TS * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, E.fb); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, TS, TS, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    for (let i = 0; i < px.length; i += 4) { const a = px[i + 3]; if (a && a < 255) { const k = 255 / a; px[i] = Math.min(255, px[i] * k + .5); px[i + 1] = Math.min(255, px[i + 1] * k + .5); px[i + 2] = Math.min(255, px[i + 2] * k + .5); } else if (!a) { px[i] = px[i + 1] = px[i + 2] = 0; } }
-    const had = !!o.tex, t = ensureTex(o), g = cx(t), before = had ? g.getImageData(0, 0, TS, TS).data : new Uint8ClampedArray(TS * TS * 4);
-    // only remember the part that changed, for undo
-    let x0 = TS, y0 = TS, x1 = -1, y1 = -1; const b32 = new Uint32Array(before.buffer), a32 = new Uint32Array(px.buffer);
-    for (let y = 0; y < TS; y++) { const r = y * TS; for (let x = 0; x < TS; x++) if (b32[r + x] !== a32[r + x] && (a32[r + x] >>> 24 || b32[r + x] >>> 24)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; } }
     o._ptex = null; gl.deleteFramebuffer(E.fb); gl.deleteTexture(E.out);
+    const q = E.stroke, SS = E.SS; if (!q) continue;
+    let x0 = SS, y0 = SS, x1 = -1, y1 = -1;
+    for (let i = 3; i < q.length; i += 4) if (q[i]) { const p = (i - 3) / 4, x = p % SS, y = (p / SS) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; const a = q[i]; if (a < 255) { const k = 255 / a; q[i - 3] = Math.min(255, q[i - 3] * k); q[i - 2] = Math.min(255, q[i - 2] * k); q[i - 1] = Math.min(255, q[i - 1] * k); } }
     if (x1 < 0) continue;
-    const cw = x1 - x0 + 1, chh = y1 - y0 + 1, bImg = new ImageData(cw, chh), aImg = new ImageData(cw, chh);
-    for (let y = 0; y < chh; y++) { const so = ((y0 + y) * TS + x0) * 4; bImg.data.set(before.subarray(so, so + cw * 4), y * cw * 4); aImg.data.set(px.subarray(so, so + cw * 4), y * cw * 4); }
-    g.putImageData(aImg, x0, y0); o._dirty = { x: x0, y: y0, w: cw, h: chh };
-    hist.push({ undo: () => { cx(o.tex).putImageData(bImg, x0, y0); o._dirty = true; req(); }, redo: () => { cx(o.tex).putImageData(aImg, x0, y0); o._dirty = true; req(); } });
+    const l = PL.ensure(o), LS = l.c.width, k = LS / SS, g = cx(l.c);
+    const sc = mk(x1 - x0 + 1, y1 - y0 + 1); { const id = new ImageData(sc.width, sc.height); for (let y = 0; y < sc.height; y++) id.data.set(q.subarray(((y0 + y) * SS + x0) * 4, ((y0 + y) * SS + x1 + 1) * 4), y * sc.width * 4); cx(sc).putImageData(id, 0, 0); }
+    const rx = Math.max(0, Math.floor(x0 * k) - 1), ry = Math.max(0, Math.floor(y0 * k) - 1), rw = Math.min(LS - rx, Math.ceil((x1 - x0 + 1) * k) + 2), rh = Math.min(LS - ry, Math.ceil((y1 - y0 + 1) * k) + 2);
+    const before = g.getImageData(rx, ry, rw, rh);
+    g.save(); g.globalAlpha = S.alpha; g.globalCompositeOperation = S.erase ? 'destination-out' : 'source-over'; g.drawImage(sc, x0 * k, y0 * k, sc.width * k, sc.height * k); g.restore();
+    PL.record(o, l, before, rx, ry, rw, rh); PL.comp(o, { x: rx, y: ry, w: rw, h: rh });
   }
   gl.deleteTexture(S.stex); gl.deleteTexture(S.suv); gl.deleteFramebuffer(S.suvFb); gl.deleteTexture(S.dep); gl.deleteFramebuffer(S.dfb);
-  if (hist.length > 60) hist.shift(); redo = []; syncHist(); req();
+  req();
+}
+const paintMirrors = () => { let fs = [[1, 1, 1]]; (S3.pmirror || []).forEach((on, k) => { if (on) fs = fs.concat(fs.map(f => f.map((v, j) => j === k ? -v : v))); }); return fs; };
+
+/* ---------- smudge and blur on the surface (in the paint layer) ---------- */
+let UT = null;
+function uvToolStart(hit, p, e) { const o = hit.obj, l = PL.ensure(o), S = l.c.width; UT = { o, l, before: cx(l.c).getImageData(0, 0, S, S), box: null, last: null }; uvToolAt(p, e); }
+function uvToolAt(p, e) {
+  if (!UT) return; const res = pickAt([[p.x, p.y], [p.x + 4, p.y]]), h = res[0]; if (!h || h.obj !== UT.o) { UT.last = null; return; }
+  const l = UT.l, S = l.c.width, g = cx(l.c), X = h.u * S, Y = h.v * S; let k = UT.k || 0; const h2 = res[1]; if (h2 && h2.obj === UT.o) { const dd = Math.hypot((h2.u - h.u) * S, (h2.v - h.v) * S) / 4; if (dd > .02 && dd < 40) k = UT.k = k ? k * .7 + dd * .3 : dd; } if (!k) k = UT.k = S / 600;
+  const dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width), b = V.brushById(V.toolBrush.brush), r = Math.max(2, b.size * dpr * k * .5), pr = e.pointerType === 'mouse' ? 1 : Math.max(.1, e.pressure || .5);
+  const x = Math.floor(X - r - 2), y = Math.floor(Y - r - 2), w = Math.ceil(r * 2 + 4);
+  if (S3.ptool === 'blur') {
+    const t = mk(w, w), tg = cx(t); tg.drawImage(l.c, x, y, w, w, 0, 0, w, w);
+    const b2 = mk(w, w), bg = cx(b2); if (V.hasFilter) { bg.filter = `blur(${Math.max(1, r * .25)}px)`; bg.drawImage(t, 0, 0); } else { const im = tg.getImageData(0, 0, w, w); V.blurImageData(im, Math.max(1, r * .25)); bg.putImageData(im, 0, 0); }
+    g.save(); g.beginPath(); g.arc(X, Y, r, 0, 6.283); g.clip(); g.clearRect(x, y, w, w); g.drawImage(t, x, y); g.globalAlpha = .6 * pr; g.drawImage(b2, x, y); g.restore();
+  } else if (UT.last && Math.hypot(X - UT.last[0], Y - UT.last[1]) < S * .1) { // smudge: drag colour along
+    const [lx, ly] = UT.last, t = mk(w, w), tg = cx(t); tg.drawImage(l.c, Math.floor(lx - r - 2), Math.floor(ly - r - 2), w, w, 0, 0, w, w);
+    tg.globalCompositeOperation = 'destination-in'; const gr = tg.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, r); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#0000'); tg.fillStyle = gr; tg.fillRect(0, 0, w, w);
+    g.save(); g.globalAlpha = .7 * pr; g.drawImage(t, X - w / 2, Y - w / 2); g.restore();
+  }
+  UT.last = [X, Y]; const rr = { x, y, w, h: w }; UT.box = UT.box ? union(UT.box, rr) : rr; PL.comp(UT.o, rr);
+}
+function uvToolEnd() { if (!UT) return; const T = UT; UT = null; if (!T.box) return; const S = T.l.c.width, x = clamp(T.box.x, 0, S), y = clamp(T.box.y, 0, S), w = clamp(T.box.x + T.box.w, 0, S) - x, h = clamp(T.box.y + T.box.h, 0, S) - y; if (w <= 0 || h <= 0) return; const full = T.before, crop = new ImageData(w, h); for (let j = 0; j < h; j++) crop.data.set(full.data.subarray(((y + j) * S + x) * 4, ((y + j) * S + x + w) * 4), j * w * 4); PL.record(T.o, T.l, crop, x, y, w, h); }
+
+/* ---------- crisp ink lines that stick to the surface ---------- */
+let IK = null;
+function rayData(o) { if (o._ray && o._ray.ver === o._ver && o._ray.g === geoOf(o)) return o._ray.sc; const g = geoOf(o), sc = { W: g.pos, tri: Int32Array.from(g.idx), fn: new Float32Array(g.idx.length) }; for (let t = 0; t < sc.tri.length / 3; t++) faceNrm(sc, t); sculptGrid(sc); o._ray = { ver: o._ver, g, sc }; return sc; }
+function surfacePoint(o, px, py) { const sc = rayData(o), inv = M4.inv(modelOf(o)), r = ray(px, py), a = M4.pt(inv, r.o).slice(0, 3), b = M4.pt(inv, [r.o[0] + r.d[0], r.o[1] + r.d[1], r.o[2] + r.d[2]]).slice(0, 3), h = sculptRay(sc, a, unit(sub(b, a))); if (!h) return null; const N = dot(h.n, sub(a, h.p)) < 0 ? h.n.map(v => -v) : h.n, s = 1 / (Math.cbrt(Math.abs(o.scl[0] * o.scl[1] * o.scl[2])) || 1); return h.p.map((v, i) => v + N[i] * .004 * s); }
+function inkStart(hit, p) { if (posed(hit.obj)) { V.hud('Reset the pose (Pose mode) to draw lines on this shape'); return false; } const o = hit.obj, q = surfacePoint(o, p.x, p.y); if (!q) return false; begin(); o.inks = (o.inks || []).slice(); o.inks.push({ w: S3.inkW || 3, c: V.color, p: q }); o._inkVer = (o._inkVer || 0) + 1; IK = { o, last: p }; req(); return true; }
+function inkAt(p) { if (!IK) return; if (Math.hypot(p.x - IK.last.x, p.y - IK.last.y) < 2.5) return; const q = surfacePoint(IK.o, p.x, p.y); if (!q) return; const s = IK.o.inks[IK.o.inks.length - 1]; s.p.push(...q); IK.o._inkVer++; IK.last = p; req(); }
+function inkEnd() { if (!IK) return; const o = IK.o; IK = null; const s = o.inks[o.inks.length - 1]; if (s && s.p.length < 6) { o.inks.pop(); o._inkVer++; } commit(); panel(); }
+function inkErase(hit, p) { const o = hit.obj; if (!o.inks || !o.inks.length) return; const m = modelOf(o); let best = -1, bd = 24 * (canvas.width / canvas.getBoundingClientRect().width); o.inks.forEach((s, i) => { for (let k = 0; k < s.p.length; k += 3) { const q = toScreen([s.p[k], s.p[k + 1], s.p[k + 2]], m); const d = Math.hypot(q[0] - p.x, q[1] - p.y); if (d < bd) { bd = d; best = i; } } }); if (best >= 0) change(() => { o.inks = o.inks.filter((_, i) => i !== best); o._inkVer = (o._inkVer || 0) + 1; }); }
+function inkVaos(o) { const key = (o._inkVer || 0) + ':' + (o._poseVer || 0); if (o._ink && o._ink.v === key) return o._ink.list; if (o._ink) for (const x of o._ink.list) { gl.deleteVertexArray(x.L.vao); gl.deleteBuffer(x.L.b); } const sk = posed(o) ? skinner(o) : null, pt = (s, k) => sk ? sk([s.p[k], s.p[k + 1], s.p[k + 2]]) : [s.p[k], s.p[k + 1], s.p[k + 2]];
+  const list = (o.inks || []).filter(s => s.p.length >= 6).map(s => { const segs = []; for (let k = 3; k < s.p.length; k += 3) segs.push(pt(s, k - 3), pt(s, k)); return { L: lineVao(segs), n: segs.length / 2, w: s.w, col: [...hex3(s.c), 1] }; }); o._ink = { v: key, list }; return list; }
+/* move a rest-pose point the way the rig moves the model */
+function skinner(o) { const J = o.rig.j, { acc, pos } = rigPose(o), bones = J.map((j, k) => j.par >= 0 ? k : -1).filter(k => k >= 0); return (x) => { let b1 = -1, d1 = 1e30, b2 = -1, d2 = 1e30; for (const k of bones) { const a = J[J[k].par].p, b = J[k].p, ab = sub(b, a), t = clamp(dot(sub(x, a), ab) / (dot(ab, ab) || 1), 0, 1), d = Math.hypot(x[0] - a[0] - ab[0] * t, x[1] - a[1] - ab[1] * t, x[2] - a[2] - ab[2] * t); if (d < d1) { b2 = b1; d2 = d1; b1 = k; d1 = d; } else if (d < d2) { b2 = k; d2 = d; } } if (b1 < 0) return x; const w1 = 1 / Math.pow(d1 + 1e-4, 4), w2 = b2 >= 0 ? 1 / Math.pow(d2 + 1e-4, 4) : 0, out = [0, 0, 0]; for (const [b, w] of [[b1, w1 / (w1 + w2)], [b2, w2 / (w1 + w2)]]) { if (b < 0 || !w) continue; const h = J[J[b].par].p, H = pos[J[b].par], r = Q.rot(acc[b], sub(x, h)); for (let i = 0; i < 3; i++) out[i] += (H[i] + r[i]) * w; } return out; }; }
+
+
+/* ---------- simple rigging: joints inside a model, drag them to pose ---------- */
+const Q = {
+  mul: (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]],
+  inv: (q) => [-q[0], -q[1], -q[2], q[3]],
+  rot: (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; },
+  between: (a, b) => { a = unit(a); b = unit(b); const c = crs(a, b), d = dot(a, b); if (d < -.9999) { const ax = unit(crs(Math.abs(a[0]) > .9 ? [0, 1, 0] : [1, 0, 0], a)); return [ax[0], ax[1], ax[2], 0]; } const q = [c[0], c[1], c[2], 1 + d], l = Math.hypot(...q); return q.map(v => v / l); },
+};
+S3.rigAdd = false; S3.rigSel = -1;
+/* world-free maths in the model's own space: each joint's rotation turns its bone (and everything after it) around the parent joint */
+function rigPose(o) {
+  const J = o.rig.j, q = o.rig.q, n = J.length, acc = new Array(n), pos = new Array(n);
+  for (let k = 0; k < n; k++) {
+    const pa = J[k].par;
+    if (pa < 0) { acc[k] = [0, 0, 0, 1]; pos[k] = J[k].p.slice(); continue; }
+    const qp = acc[pa], qk = Q.mul(qp, q[k] || [0, 0, 0, 1]); acc[k] = qk;
+    const rest = sub(J[k].p, J[pa].p), r = Q.rot(qk, rest); pos[k] = [pos[pa][0] + r[0], pos[pa][1] + r[1], pos[pa][2] + r[2]];
+  }
+  return { acc, pos };
+}
+function rigBind(o) {
+  const M = S3.models.get(o.params.model); if (!M) return;
+  if (!M.rest) { M.rest = M.geo.pos.slice(); M.restN = M.geo.nrm.slice(); }
+  const J = o.rig.j, bones = J.map((j, k) => j.par >= 0 ? k : -1).filter(k => k >= 0), P = M.rest, n = P.length / 3;
+  const wi = new Int16Array(n * 2).fill(-1), ww = new Float32Array(n * 2);
+  if (bones.length) for (let v = 0; v < n; v++) {
+    let b1 = -1, d1 = 1e30, b2 = -1, d2 = 1e30; const x = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+    for (const k of bones) { const a = J[J[k].par].p, b = J[k].p, ab = sub(b, a), t = clamp(dot(sub(x, a), ab) / (dot(ab, ab) || 1), 0, 1), c = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t], d = Math.hypot(x[0] - c[0], x[1] - c[1], x[2] - c[2]); if (d < d1) { b2 = b1; d2 = d1; b1 = k; d1 = d; } else if (d < d2) { b2 = k; d2 = d; } }
+    const w1 = 1 / Math.pow(d1 + 1e-4, 4), w2 = b2 >= 0 ? 1 / Math.pow(d2 + 1e-4, 4) : 0, s2 = w1 + w2; wi[v * 2] = b1; wi[v * 2 + 1] = b2; ww[v * 2] = w1 / s2; ww[v * 2 + 1] = w2 / s2;
+  }
+  M._rig = { wi, ww };
+}
+function applyPose(o) {
+  const M = S3.models.get(o.params.model); if (!M || !o.rig) return; if (!M._rig || !M.rest) rigBind(o);
+  const { acc } = rigPose(o), J = o.rig.j, R = M.rest, RN = M.restN, P = M.geo.pos, N = M.geo.nrm, { wi, ww } = M._rig, n = R.length / 3;
+  // per bone: rotate about its rest head, then move with the posed head
+  const { pos } = rigPose(o), T = J.map((j, k) => j.par < 0 ? null : { q: acc[k], h: J[j.par].p, H: pos[j.par] });
+  for (let v = 0; v < n; v++) {
+    let x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, wsum = 0;
+    for (let s2 = 0; s2 < 2; s2++) { const b = wi[v * 2 + s2], w = ww[v * 2 + s2]; if (b < 0 || !w) continue; const t = T[b], r = Q.rot(t.q, [R[v * 3] - t.h[0], R[v * 3 + 1] - t.h[1], R[v * 3 + 2] - t.h[2]]), rn = Q.rot(t.q, [RN[v * 3], RN[v * 3 + 1], RN[v * 3 + 2]]); x += (t.H[0] + r[0]) * w; y += (t.H[1] + r[1]) * w; z += (t.H[2] + r[2]) * w; nx += rn[0] * w; ny += rn[1] * w; nz += rn[2] * w; wsum += w; }
+    if (!wsum) { P[v * 3] = R[v * 3]; P[v * 3 + 1] = R[v * 3 + 1]; P[v * 3 + 2] = R[v * 3 + 2]; N[v * 3] = RN[v * 3]; N[v * 3 + 1] = RN[v * 3 + 1]; N[v * 3 + 2] = RN[v * 3 + 2]; continue; }
+    P[v * 3] = x; P[v * 3 + 1] = y; P[v * 3 + 2] = z; const l = Math.hypot(nx, ny, nz) || 1; N[v * 3] = nx / l; N[v * 3 + 1] = ny / l; N[v * 3 + 2] = nz / l;
+  }
+  M._sc = null; o._ray = null; o._poseVer = (o._poseVer || 0) + 1;
+  for (const x of S3.objs) { if (x.kind !== 'model' || x.params.model !== o.params.model || !x._gpu || x._gpu.ver !== x._ver) continue; const G = x._gpu; gl.bindBuffer(gl.ARRAY_BUFFER, G.bufs[0]); gl.bufferSubData(gl.ARRAY_BUFFER, 0, P); gl.bindBuffer(gl.ARRAY_BUFFER, G.bufs[1]); gl.bufferSubData(gl.ARRAY_BUFFER, 0, N); G.bb = null; }
+  req();
+}
+const posed = (o) => o.rig && o.rig.q.some(q => q && (Math.abs(q[0]) + Math.abs(q[1]) + Math.abs(q[2]) > 1e-6));
+function rigScreen(o) { const m = modelOf(o), { pos } = rigPose(o); return pos.map(p => { const s2 = toScreen(p, m); return { x: s2[0], y: s2[1], ok: s2[2] > 0 }; }); }
+function drawRig(g) {
+  const o = selObj(); if (S3.mode !== 'pose' || !o || !o.rig || !o.rig.j.length) return; const pts = rigScreen(o), J = o.rig.j, dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width);
+  g.lineCap = 'round';
+  J.forEach((j, k) => { if (j.par < 0) return; const a = pts[j.par], b = pts[k]; g.strokeStyle = '#000a'; g.lineWidth = 7 * dpr; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.strokeStyle = '#f2c94c'; g.lineWidth = 4 * dpr; g.stroke(); });
+  pts.forEach((q, k) => { g.beginPath(); g.arc(q.x, q.y, (k === S3.rigSel ? 9 : 7) * dpr, 0, 6.283); g.fillStyle = k === S3.rigSel ? '#d12f86' : J[k].par < 0 ? '#59d98e' : '#fff'; g.fill(); g.lineWidth = 2 * dpr; g.strokeStyle = '#1b1220'; g.stroke(); });
+}
+function rigJointAt(o, p) { const pts = rigScreen(o), dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width); let best = -1, bd = 20 * dpr; pts.forEach((q, k) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = k; } }); return best; }
+/* a point in the middle of the model's thickness under the pointer */
+function insidePoint(o, p) {
+  const sc = rayData(o), inv = M4.inv(modelOf(o)), r = ray(p.x, p.y), a = M4.pt(inv, r.o).slice(0, 3), b = M4.pt(inv, [r.o[0] + r.d[0], r.o[1] + r.d[1], r.o[2] + r.d[2]]).slice(0, 3), d = unit(sub(b, a));
+  const h1 = sculptRay(sc, a, d); if (!h1) return null; const s2 = [h1.p[0] + d[0] * 1e-4, h1.p[1] + d[1] * 1e-4, h1.p[2] + d[2] * 1e-4], h2 = sculptRay(sc, s2, d);
+  return h2 ? [(h1.p[0] + h2.p[0]) / 2, (h1.p[1] + h2.p[1]) / 2, (h1.p[2] + h2.p[2]) / 2] : h1.p;
+}
+function rigDown(p, e) {
+  let o = selObj();
+  const hit = pickAt([[p.x, p.y]])[0];
+  if (o && o.rig && !S3.rigAdd) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); if (o.rig.j[k].par >= 0) { begin(); return { kind: 'pose', o, k }; } return null; } }
+  if (!hit || hit.obj.kind === 'light' || hit.obj.kind === 'group') return null;
+  if (hit.obj !== o) { S3.sel = o = hit.obj; S3.rigSel = -1; panel(); }
+  if (!S3.rigAdd) { V.hud('Turn on “Add joints” to place joints, or tap a joint to pose it'); return null; }
+  if (o.kind !== 'model' || (o.kind === 'model' && !S3.models.get(o.params.model))) { if (!makeSculptable(o)) return null; }
+  if (o.rig) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); req(); return null; } }
+  begin();
+  if (!o.rig) o.rig = { j: [], q: [] }; else o.rig = { j: o.rig.j.slice(), q: o.rig.q.map(() => [0, 0, 0, 1]) };
+  if (posed(o) || o.rig.q.length) applyPose(o);
+  const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } // rebind from the current shape
+  const pt = insidePoint(o, p); if (!pt) { pendingBefore = null; return null; }
+  o.rig.j.push({ p: pt, par: S3.rigSel >= 0 && S3.rigSel < o.rig.j.length ? S3.rigSel : -1 }); o.rig.q.push([0, 0, 0, 1]); S3.rigSel = o.rig.j.length - 1;
+  rigBind(o); commit(); panel(); req(); return null;
+}
+function rigDrag(a, p) {
+  const o = a.o, J = o.rig.j, k = a.k, pa = J[k].par, { acc, pos } = rigPose(o), m = modelOf(o), inv = M4.inv(m);
+  const Hw = M4.pt(m, pos[pa]), Cw = M4.pt(m, pos[k]), r = ray(p.x, p.y), e3 = eye(), vd = unit(sub(Cw.slice(0, 3), e3));
+  const den = dot(r.d, vd); if (Math.abs(den) < 1e-6) return; const t = dot(sub(Cw.slice(0, 3), r.o), vd) / den, Tw = [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t];
+  const T = M4.pt(inv, Tw).slice(0, 3), H = pos[pa], C = pos[k];
+  const dq = Q.between(sub(C, H), sub(T, H)), qp = acc[pa];
+  o.rig.q = o.rig.q.slice(); o.rig.q[k] = Q.mul(Q.mul(Q.mul(Q.inv(qp), dq), qp), o.rig.q[k] || [0, 0, 0, 1]); const l = Math.hypot(...o.rig.q[k]); o.rig.q[k] = o.rig.q[k].map(v => v / l);
+  applyPose(o);
 }
 
 /* ---------- move arrows: drag one to slide the shape along that direction only ---------- */
@@ -1071,7 +1258,7 @@ function gizmo() {
 }
 function drawGizmo() {
   const gc = $('.giz', root); if (!gc) return; if (gc.width !== canvas.width || gc.height !== canvas.height) { gc.width = canvas.width; gc.height = canvas.height; }
-  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height); drawLightIcons(g);
+  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height); drawLightIcons(g); drawRig(g);
   const G = gizmo(); if (!G) return; const d = G.dpr;
   // draw the arrows furthest from the viewer first
   for (const a of G.arrows.slice().sort((p, q) => Math.hypot(p.x1 - p.x0, p.y1 - p.y0) - Math.hypot(q.x1 - q.x0, q.y1 - q.y0))) {
@@ -1124,14 +1311,20 @@ function bindView() {
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault(); try { canvas.setPointerCapture(e.pointerId); } catch { }
     ptrs.set(e.pointerId, pos(e));
-    if (ptrs.size === 2) { if (act && act.kind === 'paint') endPaint(); if (act && act.kind === 'sculpt') sculptEnd(); if (act && act.commit) commit(); act = null; const [a, b] = [...ptrs.values()]; gest = { d: Math.hypot(a.cx - b.cx, a.cy - b.cy), m: [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2], dist: S3.cam.dist }; return; }
+    if (ptrs.size === 2) { if (act && act.kind === 'paint') endPaint(); if (act && act.kind === 'sculpt') sculptEnd(); if (act && act.kind === 'ink') inkEnd(); if (act && act.kind === 'uvtool') uvToolEnd(); if (act && act.commit) commit(); act = null; const [a, b] = [...ptrs.values()]; gest = { d: Math.hypot(a.cx - b.cx, a.cy - b.cy), m: [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2], dist: S3.cam.dist }; return; }
     if (ptrs.size > 2) return;
     const p = pos(e), m = S3.mode;
     if (e.button === 2 || e.button === 1) { act = { kind: 'pan', last: p }; return; }
     const fingerNav = e.pointerType === 'touch' && V.prefs && V.prefs.pencilOnly;
     if ((m === 'paint' || m === 'erase') && !fingerNav) {
       const hit = pickAt([[p.x, p.y]])[0];
-      if (hit) { act = { kind: 'paint' }; startPaint(p, e); return; }
+      if (hit && hit.obj.kind !== 'light') {
+        const tl = S3.ptool || 'brush'; S3.sel = hit.obj;
+        if (tl === 'fill') { const o = hit.obj; if (m === 'erase') paintOp(o, (g, s2) => g.clearRect(0, 0, s2, s2)); else paintOp(o, (g, s2) => { g.fillStyle = V.color; g.fillRect(0, 0, s2, s2); }); act = null; panel(); return; }
+        if (tl === 'ink') { if (m === 'erase') { inkErase(hit, p); act = null; return; } if (inkStart(hit, p)) { act = { kind: 'ink' }; return; } }
+        else if (tl === 'smudge' || tl === 'blur') { act = { kind: 'uvtool' }; uvToolStart(hit, p, e); return; }
+        else { act = { kind: 'paint' }; startPaint(p, e); return; }
+      }
       act = { kind: 'orbit', last: p }; return;
     }
     if (m === 'sculpt' && !fingerNav) {
@@ -1139,6 +1332,7 @@ function bindView() {
       if (hit && hit.obj.kind !== 'group') { if (S3.sel !== hit.obj) { S3.sel = hit.obj; } if (sculptStart(hit.obj, p, e)) { act = { kind: 'sculpt' }; panel(); return; } }
       act = { kind: 'orbit', last: p }; return;
     }
+    if (m === 'pose' && !fingerNav) { const r = rigDown(p, e); act = r ? Object.assign(r, { last: p, start: p }) : { kind: 'orbit', last: p }; return; }
     if (m === 'build') { buildDown(p, e); return; }
     const gh = gizHit(p);
     if (gh) { begin(); gizHover = gh.a.k; act = { kind: 'axis', o: gh.o, a: gh.a, start: p, last: p, pos0: gh.o.pos.slice(), commit: true }; req(); return; }
@@ -1162,6 +1356,8 @@ function bindView() {
     if (!act) return;
     const evs = e.getCoalescedEvents && act.kind === 'paint' ? e.getCoalescedEvents() : [e];
     if (act.kind === 'paint') { for (const c of evs) paintAt(pos(c), c); return; }
+    if (act.kind === 'ink') { for (const c of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) inkAt(pos(c)); return; }
+    if (act.kind === 'uvtool') { uvToolAt(p, e); return; }
     if (act.kind === 'sculpt') { for (const c of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) sculptMove(pos(c), c); return; }
     const dx = p.cx - act.last.cx, dy = p.cy - act.last.cy;
     if (act.tap && Math.hypot(p.cx - act.tap.cx, p.cy - act.tap.cy) > 6) act.tap = null;
@@ -1175,6 +1371,7 @@ function bindView() {
     else if (act.kind === 'turn') { const o = act.o; o.rot[1] = wrap(act.rot0[1] + (p.cx - act.start.cx) * .6); o.rot[0] = wrap(act.rot0[0] + (p.cy - act.start.cy) * .6); if (e.shiftKey) { o.rot[0] = Math.round(o.rot[0] / 15) * 15; o.rot[1] = Math.round(o.rot[1] / 15) * 15; } }
     else if (act.kind === 'size') { const o = act.o, f = Math.exp(-(p.cy - act.start.cy) * .006); o.scl = act.scl0.map(s => clamp(s * f, .02, 50)); }
     else if (act.kind === 'bdrag') buildDrag(p);
+    else if (act.kind === 'pose') rigDrag(act, p);
     else if (act.kind === 'axis') { const a = act.a, o = act.o, t = ((p.x - act.start.x) * a.dx + (p.y - act.start.y) * a.dy) / Math.max(1e-3, a.ppu); const i = 'xyz'.indexOf(a.k); let v = act.pos0[i] + t; if (S3.snap && !e.shiftKey) v = Math.round(v * 8) / 8; o.pos[i] = v; }
     act.last = p; req();
   });
@@ -1183,8 +1380,11 @@ function bindView() {
     if (gest) { if (ptrs.size < 2) gest = null; return; }
     if (!act) return; const a = act; act = null;
     if (a.kind === 'paint') { endPaint(); return; }
+    if (a.kind === 'ink') { inkEnd(); return; }
+    if (a.kind === 'uvtool') { uvToolEnd(); return; }
     if (a.kind === 'sculpt') { sculptEnd(); return; }
     if (a.kind === 'bdrag') { buildUp(a); return; }
+    if (a.kind === 'pose') { commit(); panel(); return; }
     if (a.kind === 'axis') { gizHover = null; canvas.style.cursor = ''; req(); }
     if (a.commit) { commit(); panel(); }
     if (a.kind === 'orbit' && a.tap && S3.mode !== 'paint' && S3.mode !== 'erase' && S3.mode !== 'sculpt') { S3.sel = null; S3.multi.clear(); S3.inGroup = 0; panel(); req(); }
@@ -1317,6 +1517,7 @@ function makeSculptable(o) {
 let SK = null; // active sculpt stroke
 const sculptTouched = (st, v) => { if (!st.before.has(v)) st.before.set(v, [st.sc.W[v * 3], st.sc.W[v * 3 + 1], st.sc.W[v * 3 + 2]]); };
 function sculptStart(o, p, e) {
+  if (posed(o)) { V.hud('Reset the pose (Pose mode) before sculpting'); return false; }
   const M = makeSculptable(o); if (!M) return false;
   gpuOf(o); const sc = sculptData(M); sc.grid = null; sculptGrid(sc);
   const m = modelOf(o), inv = M4.inv(m), sAvg = Math.cbrt(Math.abs(o.scl[0] * o.scl[1] * o.scl[2])) || 1;
@@ -1392,7 +1593,7 @@ function sculptRefresh() {
   req();
 }
 function sculptEnd() {
-  const st = SK; if (!st) return; SK = null; st.sc.grid = null;
+  const st = SK; if (!st) return; SK = null; st.sc.grid = null; st.o._ray = null; if (st.o.rig) { st.M.rest = null; st.M._rig = null; }
   if (!st.before.size) return;
   const ids = Int32Array.from(st.before.keys()), before = new Float32Array(ids.length * 3), after = new Float32Array(ids.length * 3), W = st.sc.W;
   ids.forEach((v, i) => { before.set(st.before.get(v), i * 3); after.set([W[v * 3], W[v * 3 + 1], W[v * 3 + 2]], i * 3); });
@@ -1580,49 +1781,88 @@ function renderTo(W, H, frac) {
 }
 V._v3d = { pointOnScreen: (i) => { const o = selObj(), r = canvas.getBoundingClientRect(), k = r.width / canvas.width, q = toScreen(o.params.pts[i], modelOf(o)); return [r.left + q[0] * k, r.top + q[1] * k]; } }; // for tests
 V._3dk = { S3, geoOf, modelOf, M4, camVP, frameRect: () => frameRect(), visW, hex3, gatherLights, matOf, aimDir, canvas: () => canvas,
-  place: (c, name) => { close3D(); V.structOp('place render', () => { const f = V.frame(), d = V.doc, n = V.newLayer(name, (() => { if (c.width === d.w && c.height === d.h) return c; const c2 = mk(d.w, d.h), g = cx(c2); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, d.w, d.h); return c2; })()); f.layers.splice(f.li + 1, 0, n); f.li++; }); V.changed(); V.hud('Render placed on a new layer'); },
+  place: (c, name) => { const scene = snapshotScene(), editing = S3.editLayer; close3D(); const d = V.doc, full = (() => { if (c.width === d.w && c.height === d.h) return c; const c2 = mk(d.w, d.h), g = cx(c2); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, d.w, d.h); return c2; })();
+    if (editing && d.frames.some(f => f.layers.includes(editing))) { updateLayer(editing, full, scene, 'render'); return; }
+    V.structOp('place render', () => { const f = V.frame(), n = V.newLayer(name, full); n.s3d = { scene, mode: 'render' }; f.layers.splice(f.li + 1, 0, n); f.li++; }); V.changed(); V.hud('Render placed on a new layer · double-tap the layer later to edit its 3D scene'); },
   pause: (on) => { S3.paused = on; if (!on) req(); } };
 V.render3D = (W, H) => renderTo(W, H, frameRect().frac); // for tests
+function updateLayer(l, c, scene, mode) {
+  const snap = V.snap(l), g = cx(l.c); g.clearRect(0, 0, l.c.width, l.c.height); g.drawImage(c, 0, 0, l.c.width, l.c.height);
+  const old = l.s3d; l.s3d = { scene, mode }; V.commitPix(l, snap, null, 'update 3D layer'); V.changed(); V.hud('3D layer updated');
+  void old;
+}
 function place(guide) {
+  if (S3.editLayer && S3.editLayer.s3d && S3.editLayer.s3d.mode === 'render' && V.render3DDialog) { V.render3DDialog(); return; }
   const d = V.doc, k = Math.min(1, R3.max / Math.max(d.w, d.h)), W = Math.round(d.w * k), H = Math.round(d.h * k);
   let c = renderTo(W, H, frameRect().frac);
   if (k < 1) { const c2 = mk(d.w, d.h), g = cx(c2); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, d.w, d.h); c = c2; }
+  const scene = snapshotScene(), editing = S3.editLayer, mode = editing ? editing.s3d.mode : guide ? 'guide' : 'shapes';
   close3D();
-  V.structOp(guide ? '3D guide' : 'place 3D', () => { const f = V.frame(), n = V.newLayer(guide ? '3D guide' : '3D shapes', c); if (guide) n.opacity = .35; f.layers.splice(f.li + 1, 0, n); f.li++; });
-  V.changed(); V.hud(guide ? 'Placed as a faded guide layer: draw over it on a new layer' : 'Placed on a new layer');
+  if (editing && V.doc.frames.some(f => f.layers.includes(editing))) { updateLayer(editing, c, scene, mode); return; }
+  V.structOp(guide ? '3D guide' : 'place 3D', () => { const f = V.frame(), n = V.newLayer(guide ? '3D guide' : '3D shapes', c); if (guide) n.opacity = .35; n.s3d = { scene, mode }; f.layers.splice(f.li + 1, 0, n); f.li++; });
+  V.changed(); V.hud(guide ? 'Placed as a faded guide layer: draw over it on a new layer' : 'Placed on a new layer · double-tap the layer later to edit its 3D scene');
   if (!guide) V.setTool('move');
 }
 
 /* ---------- saving with the project ---------- */
-V.scene3dSave = async (toPng) => {
-  if (!S3.objs.length) return null;
+async function saveScene(toPng, sc, pre = '') {
+  if (!sc.objs.length) return null;
   const files = [], objs = [];
   const used = new Set();
-  for (const o of S3.objs) { const e = { id: o.id, parent: o.parent || 0, mat: o.mat || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
-  for (const id of used) { const M = S3.models.get(id); if (!M) continue; const g = M.geo, head = { v: g.pos.length / 3, i: g.idx.length, name: M.name }, hj = new TextEncoder().encode(JSON.stringify(head)), pad = (4 - (hj.length + 4) % 4) % 4;
-    const parts = [new Uint32Array([hj.length + pad]), hj, new Uint8Array(pad).fill(32), g.pos, g.nrm, g.uv, g.col, g.idx]; files.push({ name: `scene3d/${id}.mesh`, data: new Uint8Array(await new Blob(parts).arrayBuffer()) }); if (M.atlas) files.push({ name: `scene3d/${id}.png`, data: await toPng(M.atlas) }); }
-  files.unshift({ name: 'scene3d.json', data: new TextEncoder().encode(JSON.stringify({ objs, cam: S3.cam, look: S3.look })) });
+  for (const o of sc.objs) { const e = { id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `${pre}scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); }
+    if (o.players) { e.pli = o.pli || 0; e.noBase = !!o.noBase; e.players = []; for (const [i, l] of o.players.entries()) { const f = `${pre}scene3d/pl${o.id}_${i}.png`; files.push({ name: f, data: await toPng(l.c) }); e.players.push({ name: l.name, vis: l.vis, op: l.op, file: f }); } } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
+  for (const id of used) { const M = sc.models.get(id); if (!M) continue; const g = M.geo, head = { v: g.pos.length / 3, i: g.idx.length, name: M.name }, hj = new TextEncoder().encode(JSON.stringify(head)), pad = (4 - (hj.length + 4) % 4) % 4;
+    const parts = [new Uint32Array([hj.length + pad]), hj, new Uint8Array(pad).fill(32), g.pos, g.nrm, g.uv, g.col, g.idx]; files.push({ name: `${pre}scene3d/${id}.mesh`, data: new Uint8Array(await new Blob(parts).arrayBuffer()) }); if (M.atlas) files.push({ name: `${pre}scene3d/${id}.png`, data: await toPng(M.atlas) }); if (M.rest) files.push({ name: `${pre}scene3d/${id}.rest`, data: new Uint8Array(await new Blob([M.rest, M.restN]).arrayBuffer()) }); }
+  files.unshift({ name: `${pre}scene3d.json`, data: new TextEncoder().encode(JSON.stringify({ objs, cam: sc.cam, look: sc.look })) });
   return files;
-};
-V.scene3dLoad = async (files) => {
-  if (root) close3D();
-  S3.objs = []; S3.sel = null; S3.bsel = -1; S3.cam = { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }; S3.look = Object.assign({}, LOOK0);
-  S3.docRef = V.doc;
-  if (!files || !files['scene3d.json']) return;
-  const m = JSON.parse(new TextDecoder().decode(await files['scene3d.json'].get()));
-  Object.assign(S3.cam, m.cam || {}); Object.assign(S3.look, m.look || {});
-  S3.models = new Map();
-  for (const [n, f] of Object.entries(files)) { const mm = n.match(/^scene3d\/(.+)\.mesh$/); if (!mm) continue; const b = (await f.get()).slice(), ab = b.buffer, hl = new DataView(ab).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + hl))); let o = 4 + hl; const take = (T, n) => { const a = new T(ab.slice(o, o + n * T.BYTES_PER_ELEMENT)); o += n * T.BYTES_PER_ELEMENT; return a; };
+}
+V.scene3dSave = (toPng) => saveScene(toPng, S3, '');
+V.scene3dSaveAt = (toPng, sc, pre) => saveScene(toPng, sc, pre);
+V.scene3dParseAt = (files, pre) => parseScene(files, pre);
+async function parseScene(files, pre = '') {
+  const sc = { objs: [], models: new Map(), cam: { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }, look: Object.assign({}, LOOK0) };
+  if (!files || !files[`${pre}scene3d.json`]) return sc;
+  const m = JSON.parse(new TextDecoder().decode(await files[`${pre}scene3d.json`].get()));
+  Object.assign(sc.cam, m.cam || {}); Object.assign(sc.look, m.look || {});
+  const S3x = sc;
+  for (const [n, f] of Object.entries(files)) { if (!n.startsWith(pre)) continue; const mm = n.slice(pre.length).match(/^scene3d\/(.+)\.mesh$/); if (!mm) continue; const b = (await f.get()).slice(), ab = b.buffer, hl = new DataView(ab).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + hl))); let o = 4 + hl; const take = (T, n) => { const a = new T(ab.slice(o, o + n * T.BYTES_PER_ELEMENT)); o += n * T.BYTES_PER_ELEMENT; return a; };
     const geo = { pos: take(Float32Array, head.v * 3), nrm: take(Float32Array, head.v * 3), uv: take(Float32Array, head.v * 2), col: take(Float32Array, head.v * 3), idx: take(Uint32Array, head.i) };
-    let atlas = null; const pf = files[`scene3d/${mm[1]}.png`]; if (pf) { const im = await createImageBitmap(new Blob([await pf.get()], { type: 'image/png' })); atlas = mk(im.width, im.height); cx(atlas).drawImage(im, 0, 0); }
-    S3.models.set(mm[1], { geo, atlas, name: head.name }); }
+    let atlas = null; const pf = files[`${pre}scene3d/${mm[1]}.png`]; if (pf) { const im = await createImageBitmap(new Blob([await pf.get()], { type: 'image/png' })); atlas = mk(im.width, im.height); cx(atlas).drawImage(im, 0, 0); }
+    const rf = files[`${pre}scene3d/${mm[1]}.rest`]; let rest = null, restN = null; if (rf) { const rb = (await rf.get()).slice().buffer, n3 = head.v * 3; rest = new Float32Array(rb.slice(0, n3 * 4)); restN = new Float32Array(rb.slice(n3 * 4, n3 * 8)); }
+    S3x.models.set(mm[1], { geo, atlas, name: head.name, rest, restN }); }
   for (const e of m.objs || []) {
     const o = Object.assign({ tex: null, _ver: 1 }, e); delete o.tex; o.tex = null; uid = Math.max(uid, (e.id | 0) + 1);
     if (e.tex && files[e.tex]) { const img = await createImageBitmap(new Blob([await files[e.tex].get()], { type: 'image/png' })); o.tex = mk(img.width, img.height); cx(o.tex).drawImage(img, 0, 0); }
-    if (o.kind === 'model' && !S3.models.has(o.params.model)) continue;
-    S3.objs.push(o); ALL.set(o.id, o);
+    if (o.kind === 'model' && !S3x.models.has(o.params.model)) continue;
+    if (e.players) { o.players = []; for (const L of e.players) { const f = files[L.file]; if (!f) continue; const im = await createImageBitmap(new Blob([await f.get()], { type: 'image/png' })), c = mk(im.width, im.height); cx(c).drawImage(im, 0, 0); o.players.push({ id: Date.now() + Math.random(), name: L.name, vis: L.vis !== false, op: L.op ?? 1, c }); } }
+    S3x.objs.push(o);
   }
+  return sc;
+}
+V.scene3dLoad = async (files) => {
+  if (root) close3D(); S3.docRef = V.doc; S3.editLayer = null; S3.stash = null;
+  installScene(await parseScene(files, ''), true); S3.sel = null; S3.bsel = -1;
 };
+const copyC = (c) => { const n = mk(c.width, c.height); cx(n).drawImage(c, 0, 0); return n; };
+function cloneObj(o) {
+  const c = JSON.parse(JSON.stringify({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible, pli: o.pli || 0, noBase: !!o.noBase }));
+  if (!c.parent) delete c.parent; if (!c.rig) delete c.rig; c._ver = 1; c.tex = o.tex ? copyC(o.tex) : null; if (o.players) c.players = o.players.map(l => ({ id: l.id, name: l.name, vis: l.vis, op: l.op, c: copyC(l.c) }));
+  return c;
+}
+const cloneModel = (M) => ({ geo: { pos: M.geo.pos.slice(), nrm: M.geo.nrm.slice(), uv: M.geo.uv, col: M.geo.col, idx: M.geo.idx }, atlas: M.atlas, name: M.name, rest: M.rest ? M.rest.slice() : null, restN: M.restN ? M.restN.slice() : null });
+function snapshotScene(sc = S3) { const models = new Map(); for (const o of sc.objs) if (o.kind === 'model') { const M = sc.models.get(o.params.model); if (M && !models.has(o.params.model)) models.set(o.params.model, cloneModel(M)); } return { objs: sc.objs.map(cloneObj), models, cam: JSON.parse(JSON.stringify(sc.cam)), look: JSON.parse(JSON.stringify(sc.look)) }; }
+function installScene(sn, own) {
+  const src = own ? sn : snapshotScene(sn);
+  S3.objs = src.objs; S3.models = src.models; S3.cam = src.cam; S3.look = Object.assign({}, LOOK0, src.look);
+  for (const o of S3.objs) { ALL.set(o.id, o); uid = Math.max(uid, (o.id | 0) + 1); if (o.players && o.players.length) PL.comp(o); }
+}
+/* reopen the scene a layer was made from */
+V.edit3DLayer = (l) => {
+  if (!l || !l.s3d) return; if (root) close3D();
+  S3.stash = snapshotScene(); installScene(l.s3d.scene); S3.editLayer = l; S3.sel = null; S3.multi.clear();
+  V.open3D({ empty: true }); V.hud('Editing the 3D scene of “' + l.name + '”: press Update layer when done');
+};
+V.layer3D = (l, mode) => { l.s3d = { scene: snapshotScene(), mode }; };
 S3.docRef = V.doc || null;
 V.on('doc', () => { if (V.doc === S3.docRef) return; S3.docRef = V.doc; if (root) close3D(); S3.models = new Map(); S3.objs = []; S3.sel = null; S3.bsel = -1; }); // only a new document clears the 3D scene
 
