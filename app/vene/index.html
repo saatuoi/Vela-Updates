@@ -6234,7 +6234,7 @@ loop();
           for (let i = 0; i < pa.count; i++) {
             if (m.isSkinnedMesh) { vertexWorldMatrix(m, i, Mx); tv.set(pa.getX(i), pa.getY(i), pa.getZ(i)).applyMatrix4(Mx); } else tv.set(pa.getX(i), pa.getY(i), pa.getZ(i)).applyMatrix4(m.matrixWorld);
             wp.push(tv.x, tv.y, tv.z);
-            if (m.isSkinnedMesh && si && sw) { const L = []; for (let c = 0; c < 4; c++) { const w = sw.getComponent(i, c); if (w > 0) { const bn = m.skeleton.bones[si.getComponent(i, c)]; const k = bn ? idx.get(bn) : undefined; if (k !== undefined) L.push([k, w]); } } L.sort((x, y) => y[1] - x[1]); wj.push(L[0] ? L[0][0] : -1, L[1] ? L[1][0] : -1); ww.push(L[0] ? L[0][1] : 0, L[1] ? L[1][1] : 0); }
+            if (m.isSkinnedMesh && si && sw) { const L = []; for (let c = 0; c < 4; c++) { const w = sw.array[i * sw.itemSize + c]; if (w > 0) { const bn = m.skeleton.bones[si.array[i * si.itemSize + c]]; const k = bn ? idx.get(bn) : undefined; if (k !== undefined) L.push([k, w]); } } L.sort((x, y) => y[1] - x[1]); wj.push(L[0] ? L[0][0] : -1, L[1] ? L[1][0] : -1); ww.push(L[0] ? L[0][1] : 0, L[1] ? L[1][1] : 0); }
             else { wj.push(rigid, -1); ww.push(rigid >= 0 ? 1 : 0, 0); }
           }
         });
