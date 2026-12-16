@@ -670,7 +670,7 @@ V.open3D = (opts = {}) => {
   root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
     <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
     <button class="hb" data-h="guide" title="Put the picture on a faded layer to draw over">Place as guide</button><button class="hb pri" data-h="place" title="Put the picture on a new layer">Place on canvas</button><button class="hb" data-h="done">Done</button></header>
-    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Lights</h4>${[['sun', '☀', 'Sun'], ['bulb', '💡', 'Bulb'], ['spot', '🔦', 'Spot'], ['flood', '▤', 'Flood']].map(([t, i, l]) => `<button data-light="${t}"><span style="font-size:22px;line-height:30px">${i}</span>${l}</button>`).join('')}<h4>Import</h4><button data-imp="1" title="FBX, OBJ (+MTL), GLB/glTF, STL, PLY — select textures too, or a .zip">${SV('<path d="M16 4v15M10 13l6 6 6-6"/><path d="M5 21v5h22v-5"/>')}Import model</button><h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
+    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Lights</h4>${[['sun', '☀', 'Sun'], ['bulb', '💡', 'Bulb'], ['spot', '🔦', 'Spot'], ['flood', '▤', 'Flood']].map(([t, i, l]) => `<button data-light="${t}"><span style="font-size:22px;line-height:30px">${i}</span>${l}</button>`).join('')}<h4>Import</h4><button data-imp="1" title="FBX, OBJ (+MTL), GLB/glTF, DAE, BLEND, STL, PLY — select textures too, or a .zip">${SV('<path d="M16 4v15M10 13l6 6 6-6"/><path d="M5 21v5h22v-5"/>')}Import model</button><h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
     <div class="view"><canvas></canvas><canvas class="giz"></canvas><div class="frame"></div><div class="tip"></div></div><div class="side"></div></div>`;
   document.body.appendChild(root);
   canvas = $('canvas', root);
@@ -681,7 +681,7 @@ V.open3D = (opts = {}) => {
   $$('[data-m]', root).forEach(b => b.onclick = () => setMode(b.dataset.m));
   $$('[data-light]', root).forEach(b => b.onclick = () => addLight(b.dataset.light));
   $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : {}); if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
-  $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.fbx,.obj,.mtl,.glb,.gltf,.bin,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
+  $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.fbx,.obj,.mtl,.glb,.gltf,.bin,.dae,.blend,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
   root.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
   root.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const fs = [...(e.dataTransfer?.files || [])]; if (fs.length) importFiles(fs); });
   $('[data-h=undo]', root).onclick = undo; $('[data-h=redo]', root).onclick = redoF;
@@ -718,9 +718,10 @@ async function importFiles(fs) {
       let o; change(() => { o = addObj('model', { model: id }, { name: r.name.slice(0, 40) || 'Model', color: '#ffffff' }); o.pos[1] = 0; o.players = []; if (r.atlas) { o.tex = mk(S3.texSize, S3.texSize); cx(o.tex).drawImage(r.atlas, 0, 0); } });
       S3.cam.tgt = [o.pos[0], .6, o.pos[2]];
       V.hud(`Imported ${r.name} (${r.tris.toLocaleString()} triangles)`);
+      if (r.warn) V.modal(`<h2>Imported ${esc(r.name)}</h2><p>${esc(r.warn)}</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal);
       if (r.missing.length) V.modal(`<h2>Some textures are missing</h2><p>${esc(r.name)} uses ${r.missing.map(esc).join(', ')}. Import again and select those image files together with the model (or put everything in a .zip).</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal);
     }
-  } catch (e) { console.error(e); V.modal(`<h2>Couldn't import that model</h2><p>${esc(e.message || e)}</p><p style="font-size:13px">Vela reads .fbx, .obj (with .mtl), .glb, .gltf, .stl and .ply. For other formats, export from your 3D app as FBX or GLB.</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal); }
+  } catch (e) { console.error(e); V.modal(`<h2>Couldn't import that model</h2><p>${esc(e.message || e)}</p><p style="font-size:13px">Vela reads .fbx, .obj (with .mtl), .glb, .gltf, .dae, .blend, .stl and .ply. For other formats, export from your 3D app as FBX or GLB.</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal); }
   tip.textContent = TIPS[S3.mode]; req();
 }
 V.import3D = (fs) => { V.open3D({ empty: true }); importFiles(fs); };

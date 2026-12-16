@@ -3,7 +3,7 @@
 'use strict';
 {
 const { mk, cx, clamp } = V;
-V.MODEL_EXT = /\.(obj|stl|ply|glb|gltf|fbx)$/i;
+V.MODEL_EXT = /\.(obj|stl|ply|glb|gltf|fbx|dae|blend)$/i;
 const base = (p) => String(p).replace(/\\/g, '/').split('/').pop().toLowerCase();
 const hexOf = (c) => '#' + c.slice(0, 3).map(v => clamp(Math.round(v * 255), 0, 255).toString(16).padStart(2, '0')).join('');
 
@@ -306,6 +306,198 @@ async function parseFBX(buf, files) {
   return parts;
 }
 
+
+/* ---------------- Collada (.dae) ---------------- */
+async function parseDAE(text, files) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml'); if (doc.querySelector('parsererror')) throw new Error('This .dae file isn\'t valid XML');
+  const byId = (id) => id ? doc.getElementById(id.replace(/^#/, '')) || doc.querySelector(`[id="${id.replace(/^#/, '')}"]`) : null;
+  const kids = (el, tag) => el ? [...el.children].filter(c => c.localName === tag) : [];
+  const kid = (el, tag) => kids(el, tag)[0] || null;
+  const nums = (el) => el ? el.textContent.trim().split(/\s+/).filter(Boolean).map(Number) : [];
+  const up = (doc.querySelector('asset > up_axis') || {}).textContent || 'Y_UP';
+  // materials: colour and texture
+  const imgCache = new Map();
+  const matInfo = async (matId) => {
+    const mat = byId(matId); if (!mat) return { col: [.8, .8, .8], img: null };
+    const eff = byId(kid(mat, 'instance_effect') && kid(mat, 'instance_effect').getAttribute('url')); if (!eff) return { col: [.8, .8, .8], img: null };
+    const tech = eff.querySelector('technique phong, technique lambert, technique blinn, technique constant');
+    const dif = tech && (kid(tech, 'diffuse') || kid(tech, 'emission')); let col = [.8, .8, .8], im = null;
+    if (dif) { const c = kid(dif, 'color'); if (c) col = nums(c).slice(0, 3); const t = kid(dif, 'texture'); if (t) {
+      let ref = t.getAttribute('texture'); const prof = eff.querySelector('profile_COMMON');
+      const np = (sid) => prof && [...prof.querySelectorAll('newparam')].find(n => n.getAttribute('sid') === sid);
+      const s2 = np(ref); if (s2) { const src = s2.querySelector('sampler2D > source, sampler2D > instance_image'); if (src) { if (src.localName === 'instance_image') ref = src.getAttribute('url'); else { const surf = np(src.textContent.trim()); const ini = surf && surf.querySelector('init_from'); if (ini) ref = ini.textContent.trim(); } } }
+      const imEl = byId(ref); const path = imEl ? (imEl.querySelector('init_from ref, init_from') || {}).textContent : ref;
+      if (path) { const key = base(path.trim()); if (!imgCache.has(key)) { const f = files.get(key); imgCache.set(key, f ? await img(f) : null); } im = imgCache.get(key); }
+    } }
+    return { col, img: im };
+  };
+  // geometry: one part per <triangles>/<polylist>/<polygons>
+  const geoParts = async (geom, bind) => {
+    const mesh = kid(geom, 'mesh'); if (!mesh) return [];
+    const src = (id) => { const s0 = byId(id); if (!s0) return null; const fa = kid(s0, 'float_array'), acc = s0.querySelector('technique_common > accessor'); return { d: nums(fa), stride: acc ? +acc.getAttribute('stride') || 3 : 3 }; };
+    const vtx = kid(mesh, 'vertices'), vIn = {}; for (const i of kids(vtx, 'input')) vIn[i.getAttribute('semantic')] = src(i.getAttribute('source'));
+    const out = [];
+    for (const prim of [...mesh.children].filter(c => /^(triangles|polylist|polygons|trifans|tristrips)$/.test(c.localName))) {
+      const ins = kids(prim, 'input').map(i => ({ sem: i.getAttribute('semantic'), off: +i.getAttribute('offset'), set: +(i.getAttribute('set') || 0), src: i.getAttribute('semantic') === 'VERTEX' ? null : src(i.getAttribute('source')) }));
+      const stride = Math.max(...ins.map(i => i.off)) + 1, vIdx = ins.find(i => i.sem === 'VERTEX'), nIdx = ins.find(i => i.sem === 'NORMAL'), tIdx = ins.filter(i => i.sem === 'TEXCOORD').sort((a, b) => a.set - b.set)[0], cIdx = ins.find(i => i.sem === 'COLOR');
+      const polys = []; // list of corner index tuples
+      if (prim.localName === 'triangles') { const P = nums(kid(prim, 'p')); for (let k = 0; k + stride * 3 <= P.length; k += stride * 3) polys.push([0, 1, 2].map(j => P.slice(k + j * stride, k + (j + 1) * stride))); }
+      else if (prim.localName === 'polylist') { const P = nums(kid(prim, 'p')), vc = nums(kid(prim, 'vcount')); let k = 0; for (const n of vc) { const poly = []; for (let j = 0; j < n; j++) { poly.push(P.slice(k, k + stride)); k += stride; } polys.push(poly); } }
+      else for (const pe of kids(prim, 'p')) { const P = nums(pe), n = P.length / stride, poly = []; for (let j = 0; j < n; j++) poly.push(P.slice(j * stride, (j + 1) * stride)); if (prim.localName === 'tristrips') { for (let j = 0; j + 2 < poly.length; j++) polys.push(j % 2 ? [poly[j + 1], poly[j], poly[j + 2]] : [poly[j], poly[j + 1], poly[j + 2]]); } else polys.push(poly); }
+      const p = part(); p.flipV = true; const posS = vIn.POSITION; if (!posS) continue;
+      const nS = nIdx ? nIdx.src : vIn.NORMAL, tS = tIdx ? tIdx.src : vIn.TEXCOORD, cS = cIdx ? cIdx.src : vIn.COLOR;
+      if (nS) p.n = []; if (tS) p.t = []; if (cS) p.vc = [];
+      for (const poly of polys) {
+        const base0 = p.p.length / 3;
+        for (const c of poly) { const vi = c[vIdx.off]; p.p.push(posS.d[vi * posS.stride], posS.d[vi * posS.stride + 1], posS.d[vi * posS.stride + 2]);
+          if (nS) { const ni = nIdx ? c[nIdx.off] : vi; p.n.push(nS.d[ni * nS.stride], nS.d[ni * nS.stride + 1], nS.d[ni * nS.stride + 2]); }
+          if (tS) { const ti = tIdx ? c[tIdx.off] : vi; p.t.push(tS.d[ti * tS.stride], tS.d[ti * tS.stride + 1]); }
+          if (cS) { const ci = cIdx ? c[cIdx.off] : vi; p.vc.push(cS.d[ci * cS.stride], cS.d[ci * cS.stride + 1], cS.d[ci * cS.stride + 2]); } }
+        for (let j = 1; j + 1 < poly.length; j++) p.i.push(base0, base0 + j, base0 + j + 1);
+      }
+      const ms = prim.getAttribute('material'), mi = await matInfo(bind[ms] || ms); p.col = mi.col; p.img = mi.img;
+      out.push(p);
+    }
+    return out;
+  };
+  const parts = [];
+  const nodeMatrix = (n) => { let m = I4(); for (const c of n.children) { const v = nums(c); if (c.localName === 'matrix') { const t = [v[0], v[4], v[8], v[12], v[1], v[5], v[9], v[13], v[2], v[6], v[10], v[14], v[3], v[7], v[11], v[15]]; m = mul(m, t); } else if (c.localName === 'translate') m = mul(m, T(v[0], v[1], v[2])); else if (c.localName === 'scale') m = mul(m, S(v[0], v[1], v[2])); else if (c.localName === 'rotate') { const [x, y, z, a] = v, l = Math.hypot(x, y, z) || 1, h = a * Math.PI / 360, s2 = Math.sin(h); m = mul(m, Q(x / l * s2, y / l * s2, z / l * s2, Math.cos(h))); } } return m; };
+  const walk = async (n, parent) => {
+    const m = mul(parent, nodeMatrix(n));
+    for (const ig of [...kids(n, 'instance_geometry'), ...kids(n, 'instance_controller')]) {
+      let geom = byId(ig.getAttribute('url')); if (geom && geom.localName === 'controller') geom = byId((geom.querySelector('skin') || geom.querySelector('morph') || { getAttribute: () => '' }).getAttribute('source'));
+      if (!geom) continue; const bind = {}; for (const im of ig.querySelectorAll('instance_material')) bind[im.getAttribute('symbol')] = im.getAttribute('target');
+      for (const p of await geoParts(geom, bind)) { p.p = applyM(m, p.p); if (p.n) p.n = applyN(m, p.n); if (det(m) < 0) for (let k = 0; k < p.i.length; k += 3) { const t = p.i[k + 1]; p.i[k + 1] = p.i[k + 2]; p.i[k + 2] = t; } parts.push(p); }
+    }
+    for (const c of kids(n, 'node')) await walk(c, m);
+    for (const inst of kids(n, 'instance_node')) { const tgt = byId(inst.getAttribute('url')); if (tgt) await walk(tgt, m); }
+  };
+  const vs = byId((doc.querySelector('scene > instance_visual_scene') || { getAttribute: () => '' }).getAttribute('url')) || doc.querySelector('library_visual_scenes > visual_scene');
+  const root = up === 'Z_UP' ? RX(-Math.PI / 2) : up === 'X_UP' ? RZ(Math.PI / 2) : I4();
+  if (vs) for (const n of kids(vs, 'node')) await walk(n, root);
+  if (!parts.length) for (const g of doc.querySelectorAll('library_geometries > geometry')) for (const p of await geoParts(g, {})) { p.p = applyM(root, p.p); if (p.n) p.n = applyN(root, p.n); parts.push(p); }
+  return parts;
+}
+
+/* ---------------- Blender (.blend) ---------------- */
+/* A .blend file stores Blender's memory blocks plus a description of every struct ("SDNA"), which lets us find meshes without Blender. */
+async function parseBLEND(buf) {
+  let u8 = new Uint8Array(buf);
+  if (u8[0] === 0x1f && u8[1] === 0x8b) { u8 = new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); buf = u8.buffer; }
+  if (u8[0] === 0x28 && u8[1] === 0xb5 && u8[2] === 0x2f && u8[3] === 0xfd) throw new Error('This .blend file is compressed. In Blender, open File ▸ Save As, turn off “Compress” in the save options, and save again (or export it as .glb or .fbx).');
+  const td = new TextDecoder('latin1'), str = (a, b) => td.decode(u8.subarray(a, b));
+  if (str(0, 7) !== 'BLENDER') throw new Error('Not a Blender file');
+  let ptr, le, off, big = false;
+  const c7 = str(7, 8);
+  if (c7 === '_' || c7 === '-') { ptr = c7 === '_' ? 4 : 8; le = str(8, 9) === 'v'; off = 12; }
+  else { const hs = parseInt(str(7, 9), 10); ptr = 8; le = str(12, 13) !== 'V'; off = hs || 17; big = true; } // Blender 5 header: BLENDER17-01v0500
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const i32 = (o) => dv.getInt32(o, le), u32 = (o) => dv.getUint32(o, le), i16 = (o) => dv.getInt16(o, le), f32 = (o) => dv.getFloat32(o, le);
+  const rptr = (o) => ptr === 8 ? Number(dv.getBigUint64(o, le)) : u32(o);
+  // file blocks
+  const blocks = [], byAddr = new Map(); let dna = null;
+  while (off + 16 < u8.length) {
+    const code = str(off, off + 4).replace(/\0+$/, ''); let len, old, sdna, nr, start;
+    if (big) { sdna = i32(off + 4); old = rptr(off + 8); len = Number(dv.getBigInt64(off + 16, le)); nr = Number(dv.getBigInt64(off + 24, le)); start = off + 32; }
+    else { len = i32(off + 4); old = rptr(off + 8); sdna = i32(off + 8 + ptr); nr = i32(off + 12 + ptr); start = off + 16 + ptr; }
+    if (code === 'ENDB') break;
+    const b = { code, len, old, sdna, nr, start }; blocks.push(b); if (old) byAddr.set(old, b); if (code === 'DNA1') dna = b;
+    off = start + len;
+  }
+  if (!dna) throw new Error('This .blend file has no structure description');
+  // SDNA
+  let o = dna.start; const a4 = () => { o = (o + 3) & ~3; }, cstr = () => { let e = o; while (u8[e]) e++; const s2 = str(o, e); o = e + 1; return s2; };
+  if (str(o, o + 4) !== 'SDNA') throw new Error('Unreadable structure description'); o += 4;
+  o += 4; let n = i32(o); o += 4; const names = []; for (let k = 0; k < n; k++) names.push(cstr()); a4();
+  o += 4; n = i32(o); o += 4; const types = []; for (let k = 0; k < n; k++) types.push(cstr()); a4();
+  o += 4; const tlen = []; for (let k = 0; k < types.length; k++) { tlen.push(i16(o)); o += 2; } a4();
+  o += 4; n = i32(o); o += 4; const structs = [], sByName = new Map();
+  for (let k = 0; k < n; k++) {
+    const t = i16(o), nf = i16(o + 2); o += 4; const fields = new Map(); let fo = 0;
+    for (let j = 0; j < nf; j++) {
+      const ft = i16(o), fn = names[i16(o + 2)]; o += 4;
+      const isPtr = fn.startsWith('*') || fn.startsWith('(*'), dims = [...fn.matchAll(/\[(\d+)\]/g)].map(m2 => +m2[1]), count = dims.reduce((a, b) => a * b, 1);
+      const key = fn.replace(/^[(*]+/, '').replace(/\).*$/, '').replace(/\[.*$/, '');
+      const size = (isPtr ? ptr : tlen[ft]) * count;
+      fields.set(key, { type: types[ft], off: fo, isPtr, count, dims, ptrDepth: (fn.match(/\*/g) || []).length }); fo += size;
+    }
+    const st = { name: types[t], size: tlen[t], fields }; structs.push(st); sByName.set(st.name, st);
+  }
+  const read = (st, at, f) => { const F = st.fields.get(f); if (!F) return undefined; const p0 = at + F.off; if (F.isPtr) return rptr(p0);
+    const one = (q) => ({ float: () => f32(q), double: () => dv.getFloat64(q, le), int: () => i32(q), int32_t: () => i32(q), short: () => i16(q), char: () => u8[q], uchar: () => u8[q], int8_t: () => dv.getInt8(q), uint: () => u32(q), uint32_t: () => u32(q), int64_t: () => Number(dv.getBigInt64(q, le)), uint64_t: () => Number(dv.getBigUint64(q, le)), int16_t: () => i16(q), uint16_t: () => dv.getUint16(q, le), ushort: () => dv.getUint16(q, le) }[F.type] || (() => i32(q)))();
+    if (F.count === 1) return one(p0); const sz = { float: 4, double: 8, int: 4, int32_t: 4, short: 2, char: 1, uchar: 1, int8_t: 1, uint: 4, int64_t: 8, int16_t: 2, uint16_t: 2, ushort: 2 }[F.type] || 4;
+    if (F.type === 'char') { let e = p0; while (e < p0 + F.count && u8[e]) e++; return str(p0, e); }
+    const out = []; for (let k = 0; k < F.count; k++) out.push(one(p0 + k * sz)); return out; };
+  const sub = (st, at, f) => { const F = st.fields.get(f); return F ? { st: sByName.get(F.type), at: at + F.off } : null; };
+  const first = (st, at, ...fs) => { for (const f of fs) { const v = read(st, at, f); if (v !== undefined) return v; } return undefined; };
+  const blk = (addr) => addr ? byAddr.get(addr) : null;
+  // CustomData layers of a mesh section
+  const layersOf = (cd) => { if (!cd || !cd.st) return []; const lp = read(cd.st, cd.at, 'layers'), tot = read(cd.st, cd.at, 'totlayer') || 0, lb = blk(lp), L = sByName.get('CustomDataLayer'); if (!lb || !L) return []; const out = []; for (let k = 0; k < tot; k++) { const at = lb.start + k * L.size; out.push({ type: read(L, at, 'type'), name: read(L, at, 'name') || '', data: read(L, at, 'data') }); } return out; };
+  const floats = (addr, n) => { const b = blk(addr); if (!b) return null; const out = new Float32Array(n); for (let k = 0; k < n; k++) out[k] = f32(b.start + k * 4); return out; };
+  const ints = (addr, n) => { const b = blk(addr); if (!b) return null; const out = new Int32Array(n); for (let k = 0; k < n; k++) out[k] = i32(b.start + k * 4); return out; };
+  const meshes = new Map(), warn = new Set();
+  const MeshS = sByName.get('Mesh'), MatS = sByName.get('Material');
+  for (const b of blocks) {
+    if (b.code !== 'ME' || !MeshS) continue; const at = b.start;
+    const nv = first(MeshS, at, 'totvert', 'verts_num') || 0, nf = first(MeshS, at, 'totpoly', 'faces_num') || 0, nl = first(MeshS, at, 'totloop', 'corners_num') || 0; if (!nv || !nf) continue;
+    const vL = layersOf(sub(MeshS, at, 'vdata') || sub(MeshS, at, 'vert_data')), pL = layersOf(sub(MeshS, at, 'pdata') || sub(MeshS, at, 'face_data')), lL = layersOf(sub(MeshS, at, 'ldata') || sub(MeshS, at, 'corner_data'));
+    // positions
+    let P = null; const posL = vL.find(l => l.name === 'position') ; if (posL) P = floats(posL.data, nv * 3);
+    if (!P) { const mvAddr = read(MeshS, at, 'mvert') || (vL.find(l => l.type === 0) || {}).data, MV = sByName.get('MVert'), mb = blk(mvAddr); if (mb && MV) { P = new Float32Array(nv * 3); for (let k = 0; k < nv; k++) { const co = read(MV, mb.start + k * MV.size, 'co'); P.set(co, k * 3); } } }
+    if (!P) continue;
+    // faces: offsets into the corner list
+    let offs = null, mats = null; const offAddr = first(MeshS, at, 'poly_offset_indices', 'face_offset_indices');
+    if (offAddr) offs = ints(offAddr, nf + 1);
+    const mpAddr = read(MeshS, at, 'mpoly') || (pL.find(l => l.type === 25) || {}).data, MP = sByName.get('MPoly');
+    if (!offs && mpAddr && MP && blk(mpAddr)) { const mb = blk(mpAddr); offs = new Int32Array(nf + 1); mats = new Int32Array(nf); for (let k = 0; k < nf; k++) { const q = mb.start + k * MP.size; offs[k] = read(MP, q, 'loopstart'); mats[k] = read(MP, q, 'mat_nr') || 0; } offs[nf] = nl; }
+    if (!offs) continue;
+    if (!mats) { const mi = pL.find(l => l.name === 'material_index'); if (mi) mats = ints(mi.data, nf); }
+    // corner -> vertex
+    let CV = null; const cvL = lL.find(l => l.name === '.corner_vert'); if (cvL) CV = ints(cvL.data, nl);
+    if (!CV) { const mlAddr = read(MeshS, at, 'mloop') || (lL.find(l => l.type === 26) || {}).data, ML = sByName.get('MLoop'), mb = blk(mlAddr); if (mb && ML) { CV = new Int32Array(nl); for (let k = 0; k < nl; k++) CV[k] = read(ML, mb.start + k * ML.size, 'v'); } }
+    if (!CV) continue;
+    // uv per corner
+    let UV = null; const uvL = lL.find(l => l.type === 49 && !l.name.startsWith('.')); if (uvL) UV = floats(uvL.data, nl * 2);
+    if (!UV) { const old = lL.find(l => l.type === 16), MU = sByName.get('MLoopUV'), mb = old && blk(old.data); if (mb && MU) { UV = new Float32Array(nl * 2); for (let k = 0; k < nl; k++) UV.set(read(MU, mb.start + k * MU.size, 'uv'), k * 2); } }
+    // material colours
+    const cols = []; const matArr = blk(read(MeshS, at, 'mat')), totcol = read(MeshS, at, 'totcol') || 0;
+    for (let k = 0; k < totcol; k++) { const ma = matArr ? blk(rptr(matArr.start + k * ptr)) : null; cols.push(ma && MatS ? [read(MatS, ma.start, 'r') ?? .8, read(MatS, ma.start, 'g') ?? .8, read(MatS, ma.start, 'b') ?? .8] : [.8, .8, .8]); }
+    if (vL.length + lL.length === 0) warn.add('old');
+    meshes.set(b.old, { P, offs, CV, UV, mats, cols, name: (read(sByName.get('ID'), at, 'name') || '').slice(2) });
+  }
+  if (!meshes.size) throw new Error('No meshes found in this .blend file (Vela reads plain mesh objects; curves, text and metaballs need converting to mesh in Blender first)');
+  // objects that use the meshes
+  const ObS = sByName.get('Object'), out = [], used = new Set();
+  const D = Math.PI / 180;
+  const worldOf = (at, depth = 0) => {
+    const om = first(ObS, at, 'object_to_world', 'obmat'); if (om && om.length === 16 && om.some(v => v !== 0)) return om; // already includes parents
+    const loc = read(ObS, at, 'loc') || [0, 0, 0], rot = read(ObS, at, 'rot') || [0, 0, 0], sc = first(ObS, at, 'scale', 'size') || [1, 1, 1];
+    let m = mul(T(...loc), mul(RZ(rot[2]), mul(RY(rot[1]), mul(RX(rot[0]), S(...sc)))));
+    const par = blk(read(ObS, at, 'parent')); if (par && depth < 32) { const pi = read(ObS, at, 'parentinv'); m = mul(mul(worldOf(par.start, depth + 1), pi && pi.length === 16 ? pi : I4()), m); }
+    return m;
+  };
+  const toY = RX(-Math.PI / 2); // Blender is Z-up
+  const mkParts = (me, m) => {
+    const byMat = new Map(), nf = me.offs.length - 1;
+    for (let f = 0; f < nf; f++) {
+      const mi = me.mats ? me.mats[f] : 0; let p = byMat.get(mi); if (!p) { p = part(); p.flipV = true; p.t = me.UV ? [] : null; p.col = me.cols[mi] || [.8, .8, .8]; byMat.set(mi, p); }
+      const s0 = me.offs[f], e0 = me.offs[f + 1], b0 = p.p.length / 3;
+      for (let c = s0; c < e0; c++) { const v = me.CV[c]; p.p.push(me.P[v * 3], me.P[v * 3 + 1], me.P[v * 3 + 2]); if (p.t) p.t.push(me.UV[c * 2], me.UV[c * 2 + 1]); }
+      for (let k = 1; k + 1 < e0 - s0; k++) p.i.push(b0, b0 + k, b0 + k + 1);
+    }
+    for (const p of byMat.values()) { p.p = applyM(m, p.p); if (det(m) < 0) for (let k = 0; k < p.i.length; k += 3) { const t = p.i[k + 1]; p.i[k + 1] = p.i[k + 2]; p.i[k + 2] = t; } out.push(p); }
+  };
+  if (ObS) for (const b of blocks) {
+    if (b.code !== 'OB') continue; const at = b.start; if ((read(ObS, at, 'type') ?? 1) !== 1) continue;
+    const me = meshes.get(read(ObS, at, 'data')); if (!me) continue; used.add(me);
+    const mods = read(ObS, at, 'modifiers'); if (mods && mods !== 0) warn.add('mods');
+    mkParts(me, mul(toY, worldOf(at)));
+  }
+  for (const me of meshes.values()) if (!used.has(me) && !out.length) mkParts(me, toY);
+  if (warn.has('mods')) out.warn = 'Blender modifiers (like Mirror or Subdivision) aren\'t applied. If parts look missing, apply the modifiers in Blender first.';
+  return out;
+}
+
 const img = (f) => createImageBitmap(f).catch(() => null);
 
 /* ---------------- finishing: normals, size, texture atlas ---------------- */
@@ -437,7 +629,7 @@ V.loadModels = async (fileList, texSize = 2048) => {
     else add(f.name, f);
   }
   const models = [...files.entries()].filter(([n]) => V.MODEL_EXT.test(n));
-  if (!models.length) throw new Error('No 3D model found. Vela reads .fbx, .obj, .glb, .gltf, .stl and .ply files.');
+  if (!models.length) throw new Error('No 3D model found. Vela reads .fbx, .obj, .glb, .gltf, .dae, .blend, .stl and .ply files.');
   const out = [];
   for (const [n, f] of models) {
     const buf = await f.arrayBuffer(); let parts;
@@ -446,10 +638,12 @@ V.loadModels = async (fileList, texSize = 2048) => {
     else if (/\.ply$/i.test(n)) parts = parsePLY(buf);
     else if (/\.glb$/i.test(n)) parts = await parseGLTF(buf, files, true);
     else if (/\.gltf$/i.test(n)) parts = await parseGLTF(buf, files, false);
+    else if (/\.dae$/i.test(n)) parts = await parseDAE(new TextDecoder().decode(buf), files);
+    else if (/\.blend$/i.test(n)) parts = await parseBLEND(buf);
     else parts = await parseFBX(buf, files);
-    const r = finish(parts, texSize); r.name = n.replace(/\.[^.]+$/, ''); out.push(r);
+    const r = finish(parts, texSize); r.name = n.replace(/\.[^.]+$/, ''); if (parts.warn) r.warn = parts.warn; out.push(r);
   }
   return out;
 };
-V._modelParts = { parseOBJ, parseSTL, parsePLY, parseGLTF, parseFBX, finish }; // for tests
+V._modelParts = { parseOBJ, parseSTL, parsePLY, parseGLTF, parseFBX, parseDAE, parseBLEND, finish }; // for tests
 }

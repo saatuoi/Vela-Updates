@@ -5,7 +5,7 @@ A drawing and animation studio for Windows, with an iPad companion.
 - Procreate brush import (.brush, .brushset), Brush Studio, brush titles, favorites and pins
 - Lasso, selection, transform with warp and advanced mesh, pen tool
 - 3D shapes you can pose, paint on and place on your canvas; build shapes from points; extrude or spin pen shapes into 3D
-- Import 3D models: FBX, OBJ (+MTL), GLB/glTF, STL, PLY, with their colors and textures
+- Import 3D models: FBX, OBJ (+MTL), GLB/glTF, DAE, BLEND, STL, PLY, with their colors and textures
 - Sculpt with X/Y/Z mirror, group and merge shapes, export to GLB, OBJ and STL
 - Sun, bulb, spot and flood lights; glossy, metal, glass and glowing materials; realistic ray-traced render
 - Professional filters, plus Lighting & gloss for photos and paintings
