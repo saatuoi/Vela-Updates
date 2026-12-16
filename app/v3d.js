@@ -38,7 +38,8 @@ const M4 = {
   pt(m, p) { const x = p[0], y = p[1], z = p[2], w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w, (m[2] * x + m[6] * y + m[10] * z + m[14]) / w, w]; },
   nrm(m) { const i = M4.inv(m); return new Float32Array([i[0], i[4], i[8], i[1], i[5], i[9], i[2], i[6], i[10]]); },
 };
-const modelOf = (o) => M4.mul(M4.tr(...o.pos), M4.mul(M4.ry(o.rot[1] * D2R), M4.mul(M4.rx(o.rot[0] * D2R), M4.mul(M4.rz(o.rot[2] * D2R), M4.sc(...o.scl)))));
+const modelOf = (o) => { const l = localOf(o); if (o.parent) { const p = S3.objs.find(x => x.id === o.parent); if (p && p !== o) return M4.mul(modelOf(p), l); } return l; }; // shapes in a group follow the group
+const localOf = (o) => M4.mul(M4.tr(...o.pos), M4.mul(M4.ry(o.rot[1] * D2R), M4.mul(M4.rx(o.rot[0] * D2R), M4.mul(M4.rz(o.rot[2] * D2R), M4.sc(...o.scl)))));
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
@@ -393,6 +394,7 @@ function addObj(kind, params, extra) {
   S3.objs.push(o); ALL.set(o.id, o); S3.sel = o; return o;
 }
 const ALL = new Map();
+const visW = (o) => { let r = o, k = 0; while (r) { if (!r.visible) return false; if (!r.parent || k++ > 32) return true; r = S3.objs.find(x => x.id === r.parent); } return true; };
 const selObj = () => S3.objs.includes(S3.sel) ? S3.sel : null;
 
 /* ================= camera ================= */
@@ -414,7 +416,7 @@ function drawScene(t, cam, opts) {
   gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
   gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [.5, .5, .5, 0]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.depthMask(true);
-  const Ld = lightDir(), objs = S3.objs.filter(o => o.visible);
+  const Ld = lightDir(), objs = S3.objs.filter(visW);
   const styleN = { soft: 0, toon: 1, flat: 2, wire: 0 }[L.style] ?? 0;
   if (L.style !== 'wire') {
     gl.useProgram(P.mesh.p); const u = P.mesh.u;
@@ -508,6 +510,7 @@ css.textContent = `
 #v3d .objs{display:flex;flex-direction:column;gap:3px}
 #v3d .ob{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:9px;background:var(--panel2);text-align:left}
 #v3d .ob.on{outline:2px solid var(--acc)}
+#v3d .ob.multi{background:#d12f8644;outline:1.5px dashed var(--acc)}
 #v3d .ob .sw{width:16px;height:16px;border-radius:50%;flex:none;border:1px solid #fff3}
 #v3d .ob span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #v3d .ob .eye{opacity:.7;padding:0 4px}
@@ -536,6 +539,7 @@ const ADD_ICONS = {
   plane: SV('<path d="M3 20 14 13h15L18 20z"/>'),
 };
 const MODE_IC = {
+  sculpt: '<svg class="i" viewBox="0 0 24 24"><path d="M4 20c2-5 5-6 8-6s5-3 5-6"/><path d="M15 4l5 5-3 3-5-5z"/><path d="M4 20h6"/></svg>',
   view: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12c3-6 15-6 18 0M3 12c3 6 15 6 18 0"/></svg>',
   move: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3 9 6m3-3 3 3M12 21l-3-3m3 3 3-3M3 12l3-3m-3 3 3 3M21 12l-3-3m3 3-3 3"/></svg>',
   turn: '<svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v5h-5"/></svg>',
@@ -544,8 +548,9 @@ const MODE_IC = {
   erase: '<svg class="i" viewBox="0 0 24 24"><path d="m7 21-4-4L15 5l6 6-10 10z"/><path d="M7 21h14"/></svg>',
   build: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="16" r="2"/><path d="M6.2 16.4 11 6.8M13 6.8l5 7.4M7 18l10-1.6"/></svg>',
 };
-const MODES = [['view', 'View'], ['move', 'Move'], ['turn', 'Turn'], ['size', 'Size'], ['paint', 'Paint'], ['erase', 'Erase'], ['build', 'Build']];
+const MODES = [['view', 'View'], ['move', 'Move'], ['turn', 'Turn'], ['size', 'Size'], ['sculpt', 'Sculpt'], ['paint', 'Paint'], ['erase', 'Erase'], ['build', 'Build']];
 const TIPS = {
+  sculpt: 'Drag on a shape to sculpt it · Shift = smooth · Alt = dig in · fingers orbit when Pencil-only is on',
   view: 'Drag to orbit · two fingers or right-drag to pan · pinch or scroll to zoom · tap a shape to select it, then drag its arrows to move it',
   move: 'Drag an arrow to move along X (left/right), Y (up/down) or Z (front/back) · hold Shift for fine steps · or drag the shape itself across the floor',
   turn: 'Drag a shape to turn it · sideways spins, up/down tips it over',
@@ -576,7 +581,7 @@ const frameRect = () => { const r = canvas.getBoundingClientRect(), d = V.doc, a
 const placeFrame = () => { const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
 
 /* ---------- history (inside the 3D workspace) ---------- */
-const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
+const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
 let pendingBefore = null;
 const begin = () => { if (!pendingBefore) pendingBefore = { s: snapState(), sel: S3.sel && S3.sel.id }; };
 const commit = () => {
@@ -587,7 +592,7 @@ const commit = () => {
 const change = (fn) => { begin(); fn(); commit(); panel(); req(); };
 function restore(st) {
   const arr = JSON.parse(st.s), old = ALL;
-  S3.objs = arr.map(a => { const o = old.get(a.id); if (o) { const geoSame = JSON.stringify(o.params) === JSON.stringify(a.params) && o.kind === a.kind; Object.assign(o, a); if (!geoSame) o._ver++; return o; } return Object.assign({ tex: null, _ver: 1 }, a); });
+  S3.objs = arr.map(a => { const o = old.get(a.id); if (o) { const geoSame = JSON.stringify(o.params) === JSON.stringify(a.params) && o.kind === a.kind; Object.assign(o, a); if (!a.parent) delete o.parent; if (!geoSame) o._ver++; return o; } return Object.assign({ tex: null, _ver: 1 }, a); });
   for (const o of S3.objs) ALL.set(o.id, o);
   S3.sel = S3.objs.find(o => o.id === st.sel) || null; S3.bsel = -1; panel(); req();
 }
@@ -680,7 +685,13 @@ const seg3 = (name, val, opts) => `<div class="seg3" data-s="${name}">${opts.map
 function panel() {
   if (!root) return; const sd = $('.side', root), o = selObj(), L = S3.look, m = S3.mode;
   const keepScroll = sd.scrollTop;
-  let h = `<h3>Shapes</h3><div class="objs">${S3.objs.map(x => `<button class="ob ${x === o ? 'on' : ''}" data-o="${x.id}"><i class="sw" style="background:${x.color}"></i><span>${esc(x.name)}</span><b class="eye" data-vis="${x.id}" title="Show / hide">${x.visible ? '👁' : '–'}</b></button>`).join('') || '<p class="hint">Add a shape from the left.</p>'}</div>`;
+  const multi = S3.multi, rowOf = (x, depth) => `<button class="ob ${x === o ? 'on' : ''} ${multi.has(x.id) ? 'multi' : ''}" data-o="${x.id}" style="${depth ? `margin-left:${depth * 16}px;padding:4px 8px;font-size:13px` : ''}"><i class="sw" style="background:${x.kind === 'group' ? 'transparent;border:1.5px dashed #fff8' : x.color}"></i><span>${x.kind === 'group' ? '▾ ' : ''}${esc(x.name)}${x.kind === 'group' ? ` <small style="opacity:.6">${kidsOf(x).length} parts</small>` : ''}</span><b class="eye" data-vis="${x.id}" title="Show / hide">${x.visible ? '👁' : '–'}</b></button>`;
+  const tree = (x, d) => rowOf(x, d) + (x.kind === 'group' ? kidsOf(x).map(k => tree(k, d + 1)).join('') : '');
+  let h = `<h3 style="display:flex;align-items:center">Shapes<span style="flex:1"></span><button class="hb" data-a="multiMode" style="font-size:11.5px;padding:3px 8px;${S3.multiMode ? 'background:var(--acc);color:#fff' : ''}" title="Tap several shapes to group or merge them (or hold Shift)">Select several</button></h3><div class="objs">${S3.objs.filter(x => !x.parent || !S3.objs.some(q => q.id === x.parent)).map(x => tree(x, 0)).join('') || '<p class="hint">Add a shape from the left.</p>'}</div>
+  ${multi.size >= 2 ? `<div class="row2"><button class="hb pri" data-a="group">Group ${multi.size}</button><button class="hb" data-a="merge" title="Join into one shape you can sculpt across">Merge into one</button></div>` : ''}
+  ${o && o.kind === 'group' ? `<div class="row2"><button class="hb" data-a="enterGroup">Edit parts</button><button class="hb" data-a="ungroup">Ungroup</button><button class="hb" data-a="merge">Merge into one</button></div>` : ''}
+  ${S3.inGroup ? `<div class="row2"><button class="hb" data-a="leaveGroup">Done editing group</button></div>` : ''}
+  <div class="row2"><button class="hb" data-a="exportDlg">Export 3D…</button></div>`;
   if (m === 'paint' || m === 'erase') {
     const b = V.curBrush ? V.brushById(V.toolBrush.brush) : null;
     h += `<h3>${m === 'paint' ? 'Paint' : 'Erase'}</h3><p class="hint">Brush: <b>${esc(b ? b.name : '')}</b> (change it in Vela's brush library).</p>
@@ -696,6 +707,15 @@ function panel() {
     ${S3.bsel >= 0 && pts[S3.bsel] ? `${row('Point height', 'ph', -2, 4, .05, pts[S3.bsel][1])}<div class="row2"><button class="hb" data-a="delPoint">Delete point</button><button class="hb" data-a="stopChain">Stop line</button></div>` : ''}
     <div class="row2"><button class="hb" data-a="newBuilt">Start a new shape</button>${pts.length ? '<button class="hb" data-a="clearBuilt">Clear points</button>' : ''}</div>
     <p class="hint">Tip: raise <b>Floor height</b> to place points higher up, like building a second floor.</p>`;
+  }
+  if (m === 'sculpt') {
+    const tris = o && o.kind !== 'group' ? (geoOf(o) || { idx: [] }).idx.length / 3 : 0;
+    h += `<h3>Sculpt</h3>${seg3('scBrush', SC.brush, [['draw', 'Draw'], ['smooth', 'Smooth'], ['grab', 'Grab'], ['inflate', 'Inflate']])}${seg3('scBrush', SC.brush, [['flatten', 'Flatten'], ['pinch', 'Pinch'], ['crease', 'Crease']])}
+    ${row('Radius', 'scR', 5, 250, 1, SC.radius, 'px')}${row('Strength', 'scS', .05, 1, .05, SC.strength)}
+    <label class="chk"><input type="checkbox" data-k="scInv" ${SC.invert ? 'checked' : ''}> Dig in (push inward)</label>
+    <div class="row2" style="align-items:center"><span class="hint" style="margin:0 6px 0 0">Mirror</span>${['X', 'Y', 'Z'].map((l, k) => `<button class="hb" data-mir="${k}" style="min-width:38px;${SC.mirror[k] ? 'background:var(--acc);color:#fff' : ''}">${l}</button>`).join('')}</div>
+    ${o && o.kind !== 'group' ? `<p class="hint">${Math.round(tris).toLocaleString()} triangles${o.kind !== 'model' ? ' (more detail is added when you start sculpting)' : ''}</p><div class="row2"><button class="hb" data-a="addDetail">Add detail ×4</button></div>` : '<p class="hint">Tap a shape to sculpt it.</p>'}
+    <p class="hint">Shift while sculpting smooths · Alt digs in · Mirror copies your strokes to the other side of the shape.</p>`;
   }
   if (m === 'move') h += `<h3>Move</h3>${seg3('moveAxis', S3.moveAxis, [['ground', 'On the floor'], ['up', 'Up / down']])}`;
   if (o) {
@@ -719,9 +739,10 @@ function panel() {
     <label class="chk"><input type="checkbox" data-k="frame" ${L.frame ? 'checked' : ''}> Show canvas frame</label>
     <div class="row2"><button class="hb" data-a="front">Front</button><button class="hb" data-a="side">Side</button><button class="hb" data-a="top">Top</button><button class="hb" data-a="threeq">¾ view</button></div>`;
   sd.innerHTML = h; sd.scrollTop = keepScroll;
-  $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; S3.sel = S3.objs.find(x => x.id === +b.dataset.o); S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
+  $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; const x = S3.objs.find(q => q.id === +b.dataset.o); if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { const r = rootOf(x); if (S3.multi.has(r.id)) S3.multi.delete(r.id); else S3.multi.add(r.id); S3.sel = r; panel(); req(); return; } S3.multi.clear(); S3.inGroup = x.parent ? rootOf(x).id : 0; S3.sel = x; S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
   $$('[data-vis]', sd).forEach(b => b.onclick = () => { const x = S3.objs.find(q => q.id === +b.dataset.vis); change(() => x.visible = !x.visible); });
-  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else L[n] = v; panel(); req(); });
+  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else L[n] = v; panel(); req(); });
+  $$('[data-mir]', sd).forEach(b => b.onclick = () => { const k = +b.dataset.mir; SC.mirror[k] = !SC.mirror[k]; panel(); });
   $$('[data-r]', sd).forEach(i => {
     const out = i.nextElementSibling, k = i.dataset.r;
     i.oninput = () => {
@@ -729,6 +750,7 @@ function panel() {
       const so = selObj();
       if (k in L) L[k] = v;
       else if (k === 'buildH') S3.buildH = v;
+      else if (k === 'scR') SC.radius = v; else if (k === 'scS') SC.strength = v;
       else if (k === 'bsize' || k === 'bop') { const b = V.brushById(V.toolBrush.brush); if (b) { b[k === 'bsize' ? 'size' : 'opacity'] = v; V.ui && V.ui.syncSliders && V.ui.syncSliders(); } }
       else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
       req();
@@ -737,23 +759,28 @@ function panel() {
   });
   $$('[data-k]', sd).forEach(i => {
     const k = i.dataset.k;
-    if (i.type === 'checkbox') i.onchange = () => { if (k === 'snap') S3.snap = i.checked; else L[k] = i.checked; panel(); req(); };
+    if (i.type === 'checkbox') i.onchange = () => { if (k === 'snap') S3.snap = i.checked; else if (k === 'scInv') SC.invert = i.checked; else L[k] = i.checked; panel(); req(); };
     else i.oninput = () => { const so = selObj(); if (k === 'ocolor' && so) { begin(); so.color = i.value; } else if (k === 'pcolor') { if (V.setColor) V.setColor(i.value); else V.color = i.value; } else if (k === 'outCol') L.outCol = i.value; req(); };
     if (i.type === 'color') i.onchange = () => { commit(); panel(); };
   });
   $$('[data-a]', sd).forEach(b => b.onclick = () => ACTS[b.dataset.a]());
 }
-const delObj = () => { const o = selObj(); if (!o) return; change(() => { S3.objs.splice(S3.objs.indexOf(o), 1); S3.sel = S3.objs[S3.objs.length - 1] || null; }); };
+const delObj = () => { const o = selObj(); if (!o) return; change(() => { const gone = new Set([o, ...(o.kind === 'group' ? allKids(o) : [])]); S3.objs = S3.objs.filter(x => !gone.has(x)); S3.sel = null; S3.multi.clear(); }); };
 const delPoint = () => {
   const o = selObj(); if (!o || o.kind !== 'built' || S3.bsel < 0) return; const i = S3.bsel;
   change(() => { const P = o.params; P.pts.splice(i, 1); P.edges = P.edges.filter(([a, b]) => a !== i && b !== i).map(([a, b]) => [a > i ? a - 1 : a, b > i ? b - 1 : b]); o._ver++; S3.bsel = -1; });
 };
 const VIEWS = { front: [0, 8], side: [90, 8], top: [0, 89], threeq: [35, 22] };
 const ACTS = {
+  addDetail, group: groupSel, ungroup, merge: mergeSel, exportDlg: exportDialog,
+  multiMode: () => { S3.multiMode = !S3.multiMode; if (!S3.multiMode && S3.multi.size < 2) S3.multi.clear(); panel(); },
+  enterGroup: () => { const o = selObj(); if (o && o.kind === 'group') { S3.inGroup = o.id; V.hud('Editing inside the group: tap a part to change it'); panel(); } },
+  leaveGroup: () => { if (S3.inGroup) { S3.sel = S3.objs.find(x => x.id === S3.inGroup) || null; S3.inGroup = 0; panel(); req(); } },
+  sculptBrush: () => { },
   del: delObj, delPoint,
-  dup: () => { const o = selObj(); if (!o) return; change(() => { const c = addObj(o.kind, JSON.parse(JSON.stringify(o.params)), { name: o.name + ' copy', pos: [o.pos[0] + .5, o.pos[1], o.pos[2] + .5], rot: o.rot.slice(), scl: o.scl.slice(), color: o.color }); if (o.tex) { c.tex = mk(o.tex.width, o.tex.height); cx(c.tex).drawImage(o.tex, 0, 0); } }); },
+  dup: () => { const o = selObj(); if (!o) return; if (o.kind === 'group') { change(() => { const copy = (src, parent, off) => { const c = addObj(src.kind, JSON.parse(JSON.stringify(src.params)), { name: src.name + (parent ? '' : ' copy'), pos: [src.pos[0] + off, src.pos[1], src.pos[2] + off], rot: src.rot.slice(), scl: src.scl.slice(), color: src.color }); if (parent) c.parent = parent; if (src.tex) { c.tex = mk(src.tex.width, src.tex.height); cx(c.tex).drawImage(src.tex, 0, 0); } for (const k of kidsOf(src)) copy(k, c.id, 0); return c; }; S3.sel = copy(o, o.parent || 0, .5); }); return; } change(() => { const c = addObj(o.kind, JSON.parse(JSON.stringify(o.params)), { name: o.name + ' copy', pos: [o.pos[0] + .5, o.pos[1], o.pos[2] + .5], rot: o.rot.slice(), scl: o.scl.slice(), color: o.color }); if (o.tex) { c.tex = mk(o.tex.width, o.tex.height); cx(c.tex).drawImage(o.tex, 0, 0); } }); },
   rename: () => { const o = selObj(); if (!o) return; const n = prompt('Name this shape', o.name); if (n && n.trim()) change(() => o.name = n.trim().slice(0, 40)); },
-  ground: () => { const o = selObj(); if (!o) return; change(() => { const G = gpuOf(o), m = modelOf(o); let lo = 1e9; for (let i = 0; i < G.pos.length; i += 3) lo = Math.min(lo, M4.pt(m, [G.pos[i], G.pos[i + 1], G.pos[i + 2]])[1]); o.pos[1] -= lo; }); },
+  ground: () => { const o = selObj(); if (!o) return; change(() => { let lo = 1e9; for (const x of o.kind === 'group' ? allKids(o) : [o]) { const G = gpuOf(x), m = modelOf(x); for (let i = 0; i < G.pos.length; i += 3) lo = Math.min(lo, M4.pt(m, [G.pos[i], G.pos[i + 1], G.pos[i + 2]])[1]); } if (lo < 1e8) o.pos[1] -= lo; }); },
   resetXf: () => { const o = selObj(); if (!o) return; change(() => { o.rot = [0, 0, 0]; o.scl = [1, 1, 1]; }); },
   fillPaint: () => { const o = selObj(); if (!o) return; paintOp(o, (g, s) => { g.fillStyle = V.color; g.fillRect(0, 0, s, s); }); },
   clearPaint: () => { const o = selObj(); if (!o || !o.tex) return; const M = o.kind === 'model' && S3.models.get(o.params.model); paintOp(o, (g, s) => { g.clearRect(0, 0, s, s); if (M && M.atlas) g.drawImage(M.atlas, 0, 0, s, s); }); },
@@ -790,7 +817,7 @@ function pickAt(pts) {
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.depthMask(true);
   {
     gl.useProgram(R3.P.pick.p); const u = R3.P.pick.u; gl.uniformMatrix4fv(u.uVP, false, cam.vp);
-    S3.objs.forEach((o, i) => { if (!o.visible) return; const G = gpuOf(o); if (!G.n) return; const m = modelOf(o); gl.uniformMatrix4fv(u.uM, false, m); if (u.uNM) gl.uniformMatrix3fv(u.uNM, false, M4.nrm(m)); gl.uniform1f(u.uId, i + 1); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); });
+    S3.objs.forEach((o, i) => { if (!visW(o)) return; const G = gpuOf(o); if (!G.n) return; const m = modelOf(o); gl.uniformMatrix4fv(u.uM, false, m); if (u.uNM) gl.uniformMatrix3fv(u.uNM, false, M4.nrm(m)); gl.uniform1f(u.uId, i + 1); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); });
     gl.bindVertexArray(null);
   }
   gl.disable(gl.SCISSOR_TEST);
@@ -860,14 +887,14 @@ function startPaint(p, ev) {
   gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND);
   for (let k = 0; k < 3; k++) { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, null); } gl.activeTexture(gl.TEXTURE0);
   gl.useProgram(R3.P.mesh.p); gl.uniformMatrix4fv(R3.P.mesh.u.uVP, false, cam.vp); gl.uniform1i(R3.P.mesh.u.uHasTex, 0);
-  for (const o of S3.objs) { if (!o.visible) continue; const G = gpuOf(o); if (!G.n) continue; const m = modelOf(o); gl.uniformMatrix4fv(R3.P.mesh.u.uM, false, m); gl.uniformMatrix3fv(R3.P.mesh.u.uNM, false, M4.nrm(m)); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
+  for (const o of S3.objs) { if (!visW(o)) continue; const G = gpuOf(o); if (!G.n) continue; const m = modelOf(o); gl.uniformMatrix4fv(R3.P.mesh.u.uM, false, m); gl.uniformMatrix3fv(R3.P.mesh.u.uNM, false, M4.nrm(m)); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
   gl.bindVertexArray(null);
   const sc = mk(w, h), bb = V.brushById(V.toolBrush.brush), erase = S3.mode === 'erase';
   const st = new V.Stroke(Object.assign({}, bb, { opacity: 1 }), { target: sc, color: V.color, mode: erase ? 'erase' : 'paint', scale: dpr });
   const stex = tex(gl, w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
   const TS = S3.texSize, suv = tex(gl, TS, TS, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
   P3 = { w, h, cam, dep, dfb, sc, st, stex, suv, suvFb: fbOf(suv), erase, alpha: erase ? 1 : bb.opacity, size: bb.size * dpr, objs: new Map(), box: null, dirty: false, boxes: new Map() };
-  for (const o of S3.objs) if (o.visible && gpuOf(o).n) P3.boxes.set(o, screenBox(o, cam.vp, w, h));
+  for (const o of S3.objs) if (visW(o) && gpuOf(o).n) P3.boxes.set(o, screenBox(o, cam.vp, w, h));
   paintAt(p, ev);
 }
 function paintAt(p, ev) {
@@ -941,16 +968,16 @@ function endPaint() {
 /* ---------- move arrows: drag one to slide the shape along that direction only ---------- */
 const AXES = [{ k: 'x', v: [1, 0, 0], c: '#ff5a6e', l: 'X' }, { k: 'y', v: [0, 1, 0], c: '#59d98e', l: 'Y' }, { k: 'z', v: [0, 0, 1], c: '#5aa8ff', l: 'Z' }];
 let gizHover = null;
-const gizOn = () => { const o = selObj(); return o && o.visible && (S3.mode === 'view' || S3.mode === 'move') ? o : null; };
+const gizOn = () => { const o = selObj(); return o && visW(o) && (S3.mode === 'view' || S3.mode === 'move') ? o : null; };
 /* screen layout of the arrows, in device pixels of the 3D canvas */
 function gizmo() {
   const o = gizOn(); if (!o) return null;
   const w = canvas.width, h = canvas.height, cam = camVP(w, h), dpr = w / Math.max(1, canvas.getBoundingClientRect().width);
   const sp = (q) => { const r = M4.pt(cam.vp, q); return [(r[0] + 1) / 2 * w, (1 - r[1]) / 2 * h, r[3]]; };
-  const c = sp(o.pos); if (c[2] <= 0) return null;
+  const wm = modelOf(o), wpos = [wm[12], wm[13], wm[14]], c = sp(wpos); if (c[2] <= 0) return null;
   const len = 84 * dpr;
   const arrows = AXES.map(a => {
-    const t = sp([o.pos[0] + a.v[0] * .25, o.pos[1] + a.v[1] * .25, o.pos[2] + a.v[2] * .25]);
+    const t = sp([wpos[0] + a.v[0] * .25, wpos[1] + a.v[1] * .25, wpos[2] + a.v[2] * .25]);
     let dx = t[0] - c[0], dy = t[1] - c[1]; const ppu = Math.hypot(dx, dy) / .25; // pixels per world unit along this axis
     const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
     const k = Math.min(1, ppu * .25 / (14 * dpr)); // shrink an arrow pointing at the camera
@@ -993,7 +1020,7 @@ function bindView() {
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault(); try { canvas.setPointerCapture(e.pointerId); } catch { }
     ptrs.set(e.pointerId, pos(e));
-    if (ptrs.size === 2) { if (act && act.kind === 'paint') endPaint(); if (act && act.commit) commit(); act = null; const [a, b] = [...ptrs.values()]; gest = { d: Math.hypot(a.cx - b.cx, a.cy - b.cy), m: [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2], dist: S3.cam.dist }; return; }
+    if (ptrs.size === 2) { if (act && act.kind === 'paint') endPaint(); if (act && act.kind === 'sculpt') sculptEnd(); if (act && act.commit) commit(); act = null; const [a, b] = [...ptrs.values()]; gest = { d: Math.hypot(a.cx - b.cx, a.cy - b.cy), m: [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2], dist: S3.cam.dist }; return; }
     if (ptrs.size > 2) return;
     const p = pos(e), m = S3.mode;
     if (e.button === 2 || e.button === 1) { act = { kind: 'pan', last: p }; return; }
@@ -1003,12 +1030,20 @@ function bindView() {
       if (hit) { act = { kind: 'paint' }; startPaint(p, e); return; }
       act = { kind: 'orbit', last: p }; return;
     }
+    if (m === 'sculpt' && !fingerNav) {
+      const hit = pickAt([[p.x, p.y]])[0];
+      if (hit && hit.obj.kind !== 'group') { if (S3.sel !== hit.obj) { S3.sel = hit.obj; } if (sculptStart(hit.obj, p, e)) { act = { kind: 'sculpt' }; panel(); return; } }
+      act = { kind: 'orbit', last: p }; return;
+    }
     if (m === 'build') { buildDown(p, e); return; }
     const gh = gizHit(p);
     if (gh) { begin(); gizHover = gh.a.k; act = { kind: 'axis', o: gh.o, a: gh.a, start: p, last: p, pos0: gh.o.pos.slice(), commit: true }; req(); return; }
     const hit = m === 'view' ? pickAt([[p.x, p.y]])[0] : pickAt([[p.x, p.y]])[0];
     if (hit) {
-      if (S3.sel !== hit.obj) { S3.sel = hit.obj; S3.bsel = -1; panel(); req(); }
+      const r = rootOf(hit.obj), pick = S3.inGroup && rootOf(hit.obj).id === S3.inGroup ? hit.obj : r;
+      if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { if (S3.multi.has(pick.id)) S3.multi.delete(pick.id); else S3.multi.add(pick.id); if (S3.sel && !S3.multi.size) S3.multi.add(S3.sel.id); S3.sel = pick; panel(); req(); act = { kind: 'orbit', last: p }; return; }
+      hit.obj = pick;
+      if (S3.sel !== hit.obj) { S3.sel = hit.obj; S3.bsel = -1; S3.multi.clear(); panel(); req(); }
       if (m === 'move' || m === 'turn' || m === 'size') { begin(); const o = hit.obj, r0 = ray(p.x, p.y); act = { kind: m, o, start: p, last: p, pos0: o.pos.slice(), rot0: o.rot.slice(), scl0: o.scl.slice(), plane: o.pos[1], grab: hitPlaneY(r0, o.pos[1]), commit: true }; return; }
       act = { kind: 'orbit', last: p, tapSel: true }; return;
     }
@@ -1023,6 +1058,7 @@ function bindView() {
     if (!act) return;
     const evs = e.getCoalescedEvents && act.kind === 'paint' ? e.getCoalescedEvents() : [e];
     if (act.kind === 'paint') { for (const c of evs) paintAt(pos(c), c); return; }
+    if (act.kind === 'sculpt') { for (const c of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) sculptMove(pos(c), c); return; }
     const dx = p.cx - act.last.cx, dy = p.cy - act.last.cy;
     if (act.tap && Math.hypot(p.cx - act.tap.cx, p.cy - act.tap.cy) > 6) act.tap = null;
     if (act.kind === 'orbit') { S3.cam.yaw -= dx * .4; S3.cam.pitch = clamp(S3.cam.pitch + dy * .4, -89, 89); act.tapSel = false; }
@@ -1043,10 +1079,11 @@ function bindView() {
     if (gest) { if (ptrs.size < 2) gest = null; return; }
     if (!act) return; const a = act; act = null;
     if (a.kind === 'paint') { endPaint(); return; }
+    if (a.kind === 'sculpt') { sculptEnd(); return; }
     if (a.kind === 'bdrag') { buildUp(a); return; }
     if (a.kind === 'axis') { gizHover = null; canvas.style.cursor = ''; req(); }
     if (a.commit) { commit(); panel(); }
-    if (a.kind === 'orbit' && a.tap && S3.mode !== 'paint' && S3.mode !== 'erase') { S3.sel = null; panel(); req(); }
+    if (a.kind === 'orbit' && a.tap && S3.mode !== 'paint' && S3.mode !== 'erase' && S3.mode !== 'sculpt') { S3.sel = null; S3.multi.clear(); S3.inGroup = 0; panel(); req(); }
   };
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
   const panBy = (dx, dy) => { const c = S3.cam, y = c.yaw * D2R, p = c.pitch * D2R, s = c.dist * .0018; const rgt = [Math.cos(y), 0, -Math.sin(y)], upv = [-Math.sin(p) * Math.sin(y), Math.cos(p), -Math.sin(p) * Math.cos(y)]; for (let i = 0; i < 3; i++) c.tgt[i] += (-dx * rgt[i] + dy * upv[i]) * s; };
@@ -1083,6 +1120,346 @@ function bindView() {
   }
 }
 
+/* ================= modeling: sculpting, groups, merging, export ================= */
+const SC = { brush: 'draw', radius: 40, strength: .5, invert: false, mirror: [false, false, false], subdivMax: 2e6 };
+S3.sc = SC;
+const geoOf = (o) => { // geometry of any shape: {pos, nrm, uv, col|null, idx}
+  if (o.kind === 'model') { const M = S3.models.get(o.params.model); return M && M.geo; }
+  const g = build(o, false); return { pos: new Float32Array(g.p), nrm: new Float32Array(g.n), uv: new Float32Array(g.t), col: null, idx: new Uint32Array(g.i) };
+};
+const newModelId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const fillCol = (g) => { if (!g.col) { g.col = new Float32Array(g.pos.length).fill(1); } return g; };
+/* split every triangle in four (edges shared, so no cracks); uv and colours follow */
+function subdivide(g) {
+  const nv = g.pos.length / 3, tri = g.idx.length / 3, mid = new Map();
+  let est = nv + tri * 1.6; const P = [], N = [], T = [], C = [];
+  const pos = Array.from(g.pos), nrm = Array.from(g.nrm), uv = Array.from(g.uv), col = Array.from(g.col || new Float32Array(nv * 3).fill(1));
+  const m = (a, b) => { const k = a < b ? a * 4294967296 + b : b * 4294967296 + a; let v = mid.get(k); if (v !== undefined) return v; v = pos.length / 3; mid.set(k, v);
+    for (let c = 0; c < 3; c++) { pos.push((pos[a * 3 + c] + pos[b * 3 + c]) / 2); col.push((col[a * 3 + c] + col[b * 3 + c]) / 2); }
+    let x = nrm[a * 3] + nrm[b * 3], y = nrm[a * 3 + 1] + nrm[b * 3 + 1], z = nrm[a * 3 + 2] + nrm[b * 3 + 2], l = Math.hypot(x, y, z) || 1; nrm.push(x / l, y / l, z / l);
+    uv.push((uv[a * 2] + uv[b * 2]) / 2, (uv[a * 2 + 1] + uv[b * 2 + 1]) / 2); return v; };
+  const idx = new Uint32Array(tri * 12);
+  for (let t = 0; t < tri; t++) { const a = g.idx[t * 3], b = g.idx[t * 3 + 1], c = g.idx[t * 3 + 2], ab = m(a, b), bc = m(b, c), ca = m(c, a); idx.set([a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca], t * 12); }
+  return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), uv: new Float32Array(uv), col: new Float32Array(col), idx };
+}
+/* sculpt data: vertices at the same spot are welded so the surface never tears */
+function sculptData(M) {
+  if (M._sc) return M._sc;
+  const g = M.geo, n = g.pos.length / 3, wid = new Int32Array(n), key = new Map(), W = [];
+  for (let i = 0; i < n; i++) { const k = g.pos[i * 3] + ',' + g.pos[i * 3 + 1] + ',' + g.pos[i * 3 + 2]; let w = key.get(k); if (w === undefined) { w = W.length / 3; key.set(k, w); W.push(g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]); } wid[i] = w; }
+  const nw = W.length / 3, nt = g.idx.length / 3, tri = new Int32Array(nt * 3);
+  for (let k = 0; k < tri.length; k++) tri[k] = wid[g.idx[k]];
+  const csr = (count, fill) => { const st = new Int32Array(count + 1); fill((i) => st[i + 1]++); for (let i = 0; i < count; i++) st[i + 1] += st[i]; const L = new Int32Array(st[count]), cur = st.slice(0, count); fill((i, v) => { L[cur[i]++] = v; }, true); return { st, L }; };
+  const vf = csr(nw, (f, second) => { for (let t = 0; t < nt; t++) for (let j = 0; j < 3; j++) second ? f(tri[t * 3 + j], t) : f(tri[t * 3 + j]); });
+  const wr = csr(nw, (f, second) => { for (let i = 0; i < n; i++) second ? f(wid[i], i) : f(wid[i]); });
+  const nbS = []; for (let v = 0; v < nw; v++) { const s = new Set(); for (let k = vf.st[v]; k < vf.st[v + 1]; k++) { const t = vf.L[k]; for (let j = 0; j < 3; j++) { const u = tri[t * 3 + j]; if (u !== v) s.add(u); } } nbS.push([...s]); }
+  const nb = csr(nw, (f, second) => { for (let v = 0; v < nw; v++) for (const u of nbS[v]) second ? f(v, u) : f(v); });
+  const sc = { W: new Float32Array(W), wid, tri, vf, wr, nb, fn: new Float32Array(nt * 3), wn: new Float32Array(nw * 3) };
+  for (let t = 0; t < nt; t++) faceNrm(sc, t);
+  for (let v = 0; v < nw; v++) vertNrm(sc, v);
+  return M._sc = sc;
+}
+function faceNrm(sc, t) { const W = sc.W, a = sc.tri[t * 3] * 3, b = sc.tri[t * 3 + 1] * 3, c = sc.tri[t * 3 + 2] * 3; const ux = W[b] - W[a], uy = W[b + 1] - W[a + 1], uz = W[b + 2] - W[a + 2], vx = W[c] - W[a], vy = W[c + 1] - W[a + 1], vz = W[c + 2] - W[a + 2]; sc.fn[t * 3] = uy * vz - uz * vy; sc.fn[t * 3 + 1] = uz * vx - ux * vz; sc.fn[t * 3 + 2] = ux * vy - uy * vx; }
+function vertNrm(sc, v) { let x = 0, y = 0, z = 0; for (let k = sc.vf.st[v]; k < sc.vf.st[v + 1]; k++) { const t = sc.vf.L[k]; x += sc.fn[t * 3]; y += sc.fn[t * 3 + 1]; z += sc.fn[t * 3 + 2]; } const l = Math.hypot(x, y, z) || 1; sc.wn[v * 3] = x / l; sc.wn[v * 3 + 1] = y / l; sc.wn[v * 3 + 2] = z / l; }
+/* a uniform grid over the triangles, for quick "what's under the brush" tests */
+function sculptGrid(sc) {
+  const W = sc.W, nt = sc.tri.length / 3; let b = [1e30, 1e30, 1e30, -1e30, -1e30, -1e30];
+  for (let i = 0; i < W.length; i += 3) for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], W[i + k]); b[k + 3] = Math.max(b[k + 3], W[i + k]); }
+  const pad = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * .02 + 1e-4; for (let k = 0; k < 3; k++) { b[k] -= pad; b[k + 3] += pad; }
+  const R = clamp(Math.round(Math.cbrt(nt) * 1.2), 4, 96), cs = [(b[3] - b[0]) / R, (b[4] - b[1]) / R, (b[5] - b[2]) / R];
+  const cells = new Map();
+  for (let t = 0; t < nt; t++) { let x0 = 1e30, y0 = 1e30, z0 = 1e30, x1 = -1e30, y1 = -1e30, z1 = -1e30; for (let j = 0; j < 3; j++) { const v = sc.tri[t * 3 + j] * 3; x0 = Math.min(x0, W[v]); x1 = Math.max(x1, W[v]); y0 = Math.min(y0, W[v + 1]); y1 = Math.max(y1, W[v + 1]); z0 = Math.min(z0, W[v + 2]); z1 = Math.max(z1, W[v + 2]); }
+    const i0 = clamp(Math.floor((x0 - b[0]) / cs[0]), 0, R - 1), i1 = clamp(Math.floor((x1 - b[0]) / cs[0]), 0, R - 1), j0 = clamp(Math.floor((y0 - b[1]) / cs[1]), 0, R - 1), j1 = clamp(Math.floor((y1 - b[1]) / cs[1]), 0, R - 1), k0 = clamp(Math.floor((z0 - b[2]) / cs[2]), 0, R - 1), k1 = clamp(Math.floor((z1 - b[2]) / cs[2]), 0, R - 1);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) { const c = (i * R + j) * R + k; let a = cells.get(c); if (!a) cells.set(c, a = []); a.push(t); } }
+  sc.grid = { b, R, cs, cells };
+}
+/* nearest hit of a ray (local space) on the sculpt surface */
+function sculptRay(sc, o, d) {
+  if (!sc.grid) sculptGrid(sc); const { b, R, cs, cells } = sc.grid, W = sc.W;
+  let t0 = 0, t1 = 1e30; for (let k = 0; k < 3; k++) { if (Math.abs(d[k]) < 1e-12) { if (o[k] < b[k] || o[k] > b[k + 3]) return null; continue; } let a = (b[k] - o[k]) / d[k], c = (b[k + 3] - o[k]) / d[k]; if (a > c) [a, c] = [c, a]; t0 = Math.max(t0, a); t1 = Math.min(t1, c); if (t0 > t1) return null; }
+  const p = [o[0] + d[0] * (t0 + 1e-7), o[1] + d[1] * (t0 + 1e-7), o[2] + d[2] * (t0 + 1e-7)];
+  let ix = clamp(Math.floor((p[0] - b[0]) / cs[0]), 0, R - 1), iy = clamp(Math.floor((p[1] - b[1]) / cs[1]), 0, R - 1), iz = clamp(Math.floor((p[2] - b[2]) / cs[2]), 0, R - 1);
+  const step = d.map(v => v > 0 ? 1 : -1), tD = d.map((v, k) => Math.abs(cs[k] / (v || 1e-12))), idx = [ix, iy, iz];
+  const tM = d.map((v, k) => { const edge = b[k] + (idx[k] + (v > 0 ? 1 : 0)) * cs[k]; return Math.abs(v) < 1e-12 ? 1e30 : (edge - o[k]) / v; });
+  let best = null, bt = 1e30; const seen = new Set();
+  for (let guard = 0; guard < R * 3 + 3; guard++) {
+    const list = cells.get((idx[0] * R + idx[1]) * R + idx[2]);
+    if (list) for (const t of list) { if (seen.has(t)) continue; seen.add(t); const a = sc.tri[t * 3] * 3, bb = sc.tri[t * 3 + 1] * 3, c = sc.tri[t * 3 + 2] * 3;
+      const e1 = [W[bb] - W[a], W[bb + 1] - W[a + 1], W[bb + 2] - W[a + 2]], e2 = [W[c] - W[a], W[c + 1] - W[a + 1], W[c + 2] - W[a + 2]], h = crs(d, e2), det = dot(e1, h); if (Math.abs(det) < 1e-14) continue;
+      const f = 1 / det, s = [o[0] - W[a], o[1] - W[a + 1], o[2] - W[a + 2]], u = f * dot(s, h); if (u < 0 || u > 1) continue; const q = crs(s, e1), v = f * dot(d, q); if (v < 0 || u + v > 1) continue; const tt = f * dot(e2, q); if (tt > 1e-6 && tt < bt) { bt = tt; best = t; } }
+    const ax = tM[0] < tM[1] ? (tM[0] < tM[2] ? 0 : 2) : (tM[1] < tM[2] ? 1 : 2);
+    if (best !== null && bt <= tM[ax]) break;
+    idx[ax] += step[ax]; if (idx[ax] < 0 || idx[ax] >= R) break; tM[ax] += tD[ax];
+  }
+  if (best === null) return null;
+  const fn = [sc.fn[best * 3], sc.fn[best * 3 + 1], sc.fn[best * 3 + 2]], l = Math.hypot(...fn) || 1;
+  return { p: [o[0] + d[0] * bt, o[1] + d[1] * bt, o[2] + d[2] * bt], n: fn.map(v => v / l), t: bt };
+}
+/* turn a shape into a sculptable mesh with enough detail */
+function makeSculptable(o) {
+  if (o.kind === 'group') return null;
+  if (o.kind === 'built' && !(gpuOf(o).faces)) { V.hud('Add some faces first (close a loop of lines)'); return null; }
+  let M = o.kind === 'model' ? S3.models.get(o.params.model) : null;
+  const shared = M && S3.objs.some(x => x !== o && x.kind === 'model' && x.params.model === o.params.model);
+  let g = M && !shared ? null : geoOf(o);
+  if (!g && M && M.geo.idx.length / 3 >= 30000) return M; // ready as it is
+  if (!g) g = M.geo;
+  g = fillCol({ pos: g.pos, nrm: g.nrm, uv: g.uv, col: g.col, idx: g.idx });
+  let k = 0; while (g.idx.length / 3 < 30000 && k++ < 6) g = subdivide(g);
+  const id = newModelId(), NM = { geo: g, atlas: M ? M.atlas : null, name: M ? M.name : o.name };
+  S3.models.set(id, NM); begin(); o.kind = 'model'; o.params = { model: id }; o._ver++; commit();
+  return NM;
+}
+let SK = null; // active sculpt stroke
+const sculptTouched = (st, v) => { if (!st.before.has(v)) st.before.set(v, [st.sc.W[v * 3], st.sc.W[v * 3 + 1], st.sc.W[v * 3 + 2]]); };
+function sculptStart(o, p, e) {
+  const M = makeSculptable(o); if (!M) return false;
+  gpuOf(o); const sc = sculptData(M); sc.grid = null; sculptGrid(sc);
+  const m = modelOf(o), inv = M4.inv(m), sAvg = Math.cbrt(Math.abs(o.scl[0] * o.scl[1] * o.scl[2])) || 1;
+  const gb = sc.grid.b; SK = { o, M, sc, m, inv, sAvg, mc: [(gb[0] + gb[3]) / 2, (gb[1] + gb[4]) / 2, (gb[2] + gb[5]) / 2], before: new Map(), last: null, grab: null, lastScreen: null, dirtyV: new Set() };
+  sculptMove(p, e, true); return true;
+}
+const localRay = (px, py) => { const r = ray(px, py), a = M4.pt(SK.inv, r.o).slice(0, 3), b = M4.pt(SK.inv, [r.o[0] + r.d[0], r.o[1] + r.d[1], r.o[2] + r.d[2]]).slice(0, 3); return { o: a, d: unit(sub(b, a)) }; };
+const worldPerPx = (wp) => { const w = canvas.width, h = canvas.height, L = S3.look, e = eye(); if (L.flat) return 2 * S3.cam.dist * Math.tan(L.lens * D2R / 2) / h; const d = Math.hypot(wp[0] - e[0], wp[1] - e[1], wp[2] - e[2]); return 2 * d * Math.tan(L.lens * D2R / 2) / h; };
+function sculptMove(p, e, first) {
+  const st = SK; if (!st) return;
+  const dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width), rPx = SC.radius * dpr;
+  const pr = e.pointerType === 'mouse' ? 1 : Math.max(.1, e.pressure || .5);
+  const mode = e.shiftKey ? 'smooth' : SC.brush, inv = (SC.invert ? -1 : 1) * (e.altKey ? -1 : 1);
+  if (mode === 'grab') {
+    if (first) { const lr = localRay(p.x, p.y), h = sculptRay(st.sc, lr.o, lr.d); if (!h) { SK = null; return; } const wp = M4.pt(st.m, h.p), rL = rPx * worldPerPx(wp) / st.sAvg; st.grab = { start: p, h, rL, sets: grabSets(st, h.p, rL) }; return; }
+    const g = st.grab; if (!g) return;
+    // movement of the pointer, on a plane facing the camera through the grabbed point
+    const wp = M4.pt(st.m, g.h.p), k = worldPerPx(wp) / dpr, c = S3.cam, y = c.yaw * D2R, pi = c.pitch * D2R;
+    const rgt = [Math.cos(y), 0, -Math.sin(y)], upv = [-Math.sin(pi) * Math.sin(y), Math.cos(pi), -Math.sin(pi) * Math.cos(y)], dx = (p.x - g.start.x) / dpr * k * dpr, dy = -(p.y - g.start.y) / dpr * k * dpr;
+    const dw = [rgt[0] * dx + upv[0] * dy, rgt[1] * dx + upv[1] * dy, rgt[2] * dx + upv[2] * dy];
+    const iv = st.inv, dl = [iv[0] * dw[0] + iv[4] * dw[1] + iv[8] * dw[2], iv[1] * dw[0] + iv[5] * dw[1] + iv[9] * dw[2], iv[2] * dw[0] + iv[6] * dw[1] + iv[10] * dw[2]];
+    for (const s of g.sets) for (const [v, w, x, yy, z] of s.list) { sculptTouched(st, v); st.sc.W[v * 3] = x + dl[0] * s.f[0] * w; st.sc.W[v * 3 + 1] = yy + dl[1] * s.f[1] * w; st.sc.W[v * 3 + 2] = z + dl[2] * s.f[2] * w; st.dirtyV.add(v); }
+    sculptRefresh(); return;
+  }
+  // dabs along the path, a quarter of the brush apart
+  const pts = []; const lp = st.lastScreen;
+  if (!lp || first) pts.push(p); else { const d = Math.hypot(p.x - lp.x, p.y - lp.y), sp = Math.max(2, rPx * .25), n = Math.floor(d / sp); for (let i = 1; i <= n; i++) pts.push({ x: lp.x + (p.x - lp.x) * i * sp / d, y: lp.y + (p.y - lp.y) * i * sp / d }); if (!n) return; }
+  for (const q of pts) {
+    st.lastScreen = q; const lr = localRay(q.x, q.y), h = sculptRay(st.sc, lr.o, lr.d); if (!h) continue;
+    const wp = M4.pt(st.m, h.p), rL = rPx * worldPerPx(wp) / st.sAvg;
+    const mc = st.mc; for (const f of mirrors()) dab(st, [mc[0] + (h.p[0] - mc[0]) * f[0], mc[1] + (h.p[1] - mc[1]) * f[1], mc[2] + (h.p[2] - mc[2]) * f[2]], f, rL, SC.strength * pr, inv, mode, [lr.d[0] * f[0], lr.d[1] * f[1], lr.d[2] * f[2]]);
+  }
+  sculptRefresh();
+}
+const mirrors = () => { let fs = [[1, 1, 1]]; SC.mirror.forEach((on, k) => { if (on) fs = fs.concat(fs.map(f => f.map((v, j) => j === k ? -v : v))); }); return fs; };
+function grabSets(st, c, rL) {
+  const mc = st.mc; return mirrors().map(f => { const cc = [mc[0] + (c[0] - mc[0]) * f[0], mc[1] + (c[1] - mc[1]) * f[1], mc[2] + (c[2] - mc[2]) * f[2]], W = st.sc.W, list = []; for (let v = 0; v < W.length / 3; v++) { const dx = W[v * 3] - cc[0], dy = W[v * 3 + 1] - cc[1], dz = W[v * 3 + 2] - cc[2], d2 = dx * dx + dy * dy + dz * dz; if (d2 < rL * rL) { const t = 1 - d2 / (rL * rL); list.push([v, t * t, W[v * 3], W[v * 3 + 1], W[v * 3 + 2]]); } } return { f, list }; });
+}
+function dab(st, c, f, rL, s, inv, mode, rayDir) {
+  const sc = st.sc, W = sc.W, r2 = rL * rL, hit = [];
+  let nx = 0, ny = 0, nz = 0, px = 0, py = 0, pz = 0;
+  for (let v = 0; v < W.length / 3; v++) { const dx = W[v * 3] - c[0], dy = W[v * 3 + 1] - c[1], dz = W[v * 3 + 2] - c[2], d2 = dx * dx + dy * dy + dz * dz; if (d2 >= r2) continue;
+    const wn = [sc.wn[v * 3], sc.wn[v * 3 + 1], sc.wn[v * 3 + 2]]; if (wn[0] * rayDir[0] + wn[1] * rayDir[1] + wn[2] * rayDir[2] > .35) continue; // skip the far side of thin parts
+    const t = 1 - d2 / r2, w = t * t; hit.push(v, w); nx += wn[0] * w; ny += wn[1] * w; nz += wn[2] * w; px += W[v * 3] * w; py += W[v * 3 + 1] * w; pz += W[v * 3 + 2] * w; }
+  if (!hit.length) return;
+  let ws = 0; for (let i = 1; i < hit.length; i += 2) ws += hit[i];
+  const nl = Math.hypot(nx, ny, nz) || 1, N = [nx / nl, ny / nl, nz / nl], C = [px / ws, py / ws, pz / ws], amt = rL * s;
+  const avgNb = (v) => { let x = 0, y = 0, z = 0, n = 0; for (let k = sc.nb.st[v]; k < sc.nb.st[v + 1]; k++) { const u = sc.nb.L[k]; x += W[u * 3]; y += W[u * 3 + 1]; z += W[u * 3 + 2]; n++; } return n ? [x / n, y / n, z / n] : [W[v * 3], W[v * 3 + 1], W[v * 3 + 2]]; };
+  const moves = [];
+  for (let i = 0; i < hit.length; i += 2) {
+    const v = hit[i], w = hit[i + 1], P = [W[v * 3], W[v * 3 + 1], W[v * 3 + 2]]; let d = [0, 0, 0];
+    if (mode === 'draw') d = N.map(q => q * amt * .22 * w * inv);
+    else if (mode === 'inflate') d = [sc.wn[v * 3], sc.wn[v * 3 + 1], sc.wn[v * 3 + 2]].map(q => q * amt * .18 * w * inv);
+    else if (mode === 'smooth') { const a = avgNb(v), k = Math.min(1, .6 * s * w * 2); d = [(a[0] - P[0]) * k, (a[1] - P[1]) * k, (a[2] - P[2]) * k]; }
+    else if (mode === 'flatten') { const h = dot(sub(P, C), N); d = N.map(q => -q * h * Math.min(1, .5 * s * w * 2)); }
+    else if (mode === 'pinch' || mode === 'crease') { const to = sub(C, P), tn = dot(to, N), tang = [to[0] - N[0] * tn, to[1] - N[1] * tn, to[2] - N[2] * tn], k = .25 * s * w * inv; d = tang.map(q => q * k); if (mode === 'crease') d = d.map((q, j) => q - N[j] * amt * .14 * w * inv); }
+    moves.push(v, d);
+  }
+  for (let i = 0; i < moves.length; i += 2) { const v = moves[i], d = moves[i + 1]; sculptTouched(st, v); W[v * 3] += d[0]; W[v * 3 + 1] += d[1]; W[v * 3 + 2] += d[2]; st.dirtyV.add(v); }
+}
+/* push changed vertices to the screen */
+function sculptRefresh() {
+  const st = SK; if (!st || !st.dirtyV.size) return; const sc = st.sc, g = st.M.geo, faces = new Set(), verts = new Set();
+  for (const v of st.dirtyV) for (let k = sc.vf.st[v]; k < sc.vf.st[v + 1]; k++) faces.add(sc.vf.L[k]);
+  for (const t of faces) { faceNrm(sc, t); for (let j = 0; j < 3; j++) verts.add(sc.tri[t * 3 + j]); }
+  let lo = 1e9, hi = -1;
+  for (const v of verts) { vertNrm(sc, v); for (let k = sc.wr.st[v]; k < sc.wr.st[v + 1]; k++) { const r = sc.wr.L[k]; g.pos[r * 3] = sc.W[v * 3]; g.pos[r * 3 + 1] = sc.W[v * 3 + 1]; g.pos[r * 3 + 2] = sc.W[v * 3 + 2]; g.nrm[r * 3] = sc.wn[v * 3]; g.nrm[r * 3 + 1] = sc.wn[v * 3 + 1]; g.nrm[r * 3 + 2] = sc.wn[v * 3 + 2]; if (r < lo) lo = r; if (r > hi) hi = r; } }
+  st.dirtyV.clear();
+  if (hi < lo) return;
+  for (const o of S3.objs) { if (o.kind !== 'model' || S3.models.get(o.params.model) !== st.M || !o._gpu || o._gpu.ver !== o._ver) continue; const G = o._gpu;
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufs[0]); gl.bufferSubData(gl.ARRAY_BUFFER, lo * 12, g.pos, lo * 3, (hi - lo + 1) * 3);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufs[1]); gl.bufferSubData(gl.ARRAY_BUFFER, lo * 12, g.nrm, lo * 3, (hi - lo + 1) * 3); G.bb = null; }
+  req();
+}
+function sculptEnd() {
+  const st = SK; if (!st) return; SK = null; st.sc.grid = null;
+  if (!st.before.size) return;
+  const ids = Int32Array.from(st.before.keys()), before = new Float32Array(ids.length * 3), after = new Float32Array(ids.length * 3), W = st.sc.W;
+  ids.forEach((v, i) => { before.set(st.before.get(v), i * 3); after.set([W[v * 3], W[v * 3 + 1], W[v * 3 + 2]], i * 3); });
+  const M = st.M, apply = (arr) => { const sc = sculptData(M); ids.forEach((v, i) => { sc.W[v * 3] = arr[i * 3]; sc.W[v * 3 + 1] = arr[i * 3 + 1]; sc.W[v * 3 + 2] = arr[i * 3 + 2]; }); SK = { M, sc, dirtyV: new Set(ids) }; sculptRefresh(); SK = null; };
+  const o = st.o; if (o._gpu) { const d = Object.getOwnPropertyDescriptor(o._gpu, 'lines'); if (d && 'value' in d) { freeGpu(o); } }
+  hist.push({ undo: () => apply(before), redo: () => apply(after) }); if (hist.length > 60) hist.shift(); redo = []; syncHist(); panel();
+}
+function addDetail() {
+  const o = selObj(); if (!o || o.kind === 'group') return;
+  const g0 = geoOf(o); if (!g0) return; const n = g0.idx.length / 3;
+  if (n * 4 > SC.subdivMax) { V.hud(`That would be ${(n * 4 / 1e6).toFixed(1)} million triangles, which is too many`); return; }
+  const M = o.kind === 'model' ? S3.models.get(o.params.model) : null, g = subdivide(fillCol({ pos: g0.pos, nrm: g0.nrm, uv: g0.uv, col: g0.col, idx: g0.idx })), id = newModelId();
+  S3.models.set(id, { geo: g, atlas: M ? M.atlas : null, name: M ? M.name : o.name });
+  change(() => { o.kind = 'model'; o.params = { model: id }; o._ver++; });
+  V.hud(`${(g.idx.length / 3).toLocaleString()} triangles`);
+}
+
+/* ---------- groups ---------- */
+S3.multi = new Set();
+const rootOf = (o) => { let r = o, k = 0; while (r && r.parent && k++ < 32) { const p = S3.objs.find(x => x.id === r.parent); if (!p) break; r = p; } return r; };
+const kidsOf = (g) => S3.objs.filter(x => x.parent === g.id);
+const allKids = (g) => { const out = []; for (const k of kidsOf(g)) { out.push(k); if (k.kind === 'group') out.push(...allKids(k)); } return out; };
+/* split a matrix made as T*Ry*Rx*Rz*S back into position, turn and size */
+function decompose(m) {
+  const sx = Math.hypot(m[0], m[1], m[2]), sy = Math.hypot(m[4], m[5], m[6]), sz = Math.hypot(m[8], m[9], m[10]);
+  const r = (i, s) => m[i] / (s || 1);
+  const a = Math.asin(clamp(-r(9, sz), -1, 1)), c = Math.atan2(r(1, sx), r(5, sy)), b = Math.atan2(r(8, sz), r(10, sz));
+  const R = (v) => Math.round(v / D2R * 100) / 100;
+  return { pos: [m[12], m[13], m[14]], rot: [R(a), R(b), R(c)], scl: [sx, sy, sz] };
+}
+function groupSel() {
+  const items = [...S3.multi].map(id => S3.objs.find(o => o.id === id)).filter(Boolean).map(rootOf).filter((o, i, a) => a.indexOf(o) === i);
+  if (items.length < 2) { V.hud('Select two or more shapes to group'); return; }
+  change(() => {
+    let x = 0, z = 0, y = 1e9; for (const o of items) { const w = modelOf(o); x += w[12]; z += w[14]; y = Math.min(y, w[13]); }
+    const g = addObj('group', {}, { name: 'Group', pos: [x / items.length, 0, z / items.length], color: '#ffffff' });
+    for (const o of items) { o.parent = g.id; o.pos = [o.pos[0] - g.pos[0], o.pos[1], o.pos[2] - g.pos[2]]; }
+    S3.sel = g; S3.multi.clear();
+  });
+  V.hud('Grouped: they now move, turn and size together');
+}
+function ungroup() {
+  const g = selObj(); if (!g || g.kind !== 'group') return;
+  change(() => { for (const k of kidsOf(g)) { const d = decompose(modelOf(k)); delete k.parent; Object.assign(k, d); } S3.objs.splice(S3.objs.indexOf(g), 1); S3.sel = null; });
+}
+/* bake shapes into one sculptable model; their paint and colours come along */
+function mergeSel() {
+  let items = [...S3.multi].map(id => S3.objs.find(o => o.id === id)).filter(Boolean).map(rootOf);
+  if (items.length < 2 && selObj() && selObj().kind === 'group') items = [selObj()];
+  items = items.filter((o, i, a) => a.indexOf(o) === i);
+  const leaves = []; for (const o of items) { if (o.kind === 'group') leaves.push(...allKids(o).filter(k => k.kind !== 'group' && k.visible)); else leaves.push(o); }
+  if (leaves.length < 2) { V.hud('Select two or more shapes (or a group) to merge'); return; }
+  const TS = S3.texSize, n = leaves.length, gN = Math.ceil(Math.sqrt(n)), cs = TS / gN, pad = Math.max(2, cs * .01), atlas = mk(TS, TS), ag = cx(atlas);
+  let nv = 0, ni = 0; const gs = leaves.map(o => { const g = geoOf(o); nv += g.pos.length / 3; ni += g.idx.length; return g; });
+  const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), col = new Float32Array(nv * 3), idx = new Uint32Array(ni);
+  let ov = 0, oi = 0, x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30, y0 = 1e30;
+  leaves.forEach((o, k) => {
+    const g = gs[k], m = modelOf(o), nm = M4.nrm(m), c = hex3(o.color), cxp = (k % gN) * cs + pad, cyp = Math.floor(k / gN) * cs + pad, cw = cs - 2 * pad;
+    const M = o.kind === 'model' ? S3.models.get(o.params.model) : null, src = o.tex || (M && M.atlas);
+    if (src) ag.drawImage(src, cxp, cyp, cw, cw);
+    for (let v = 0; v < g.pos.length / 3; v++) {
+      const q = M4.pt(m, [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]]), i = (ov + v) * 3; pos[i] = q[0]; pos[i + 1] = q[1]; pos[i + 2] = q[2];
+      x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); z0 = Math.min(z0, q[2]); z1 = Math.max(z1, q[2]); y0 = Math.min(y0, q[1]);
+      const a = g.nrm[v * 3], b = g.nrm[v * 3 + 1], cc = g.nrm[v * 3 + 2], X = nm[0] * a + nm[3] * b + nm[6] * cc, Y = nm[1] * a + nm[4] * b + nm[7] * cc, Z = nm[2] * a + nm[5] * b + nm[8] * cc, l = Math.hypot(X, Y, Z) || 1; nrm[i] = X / l; nrm[i + 1] = Y / l; nrm[i + 2] = Z / l;
+      const vc = g.col ? [g.col[v * 3], g.col[v * 3 + 1], g.col[v * 3 + 2]] : [1, 1, 1]; col[i] = vc[0] * c[0]; col[i + 1] = vc[1] * c[1]; col[i + 2] = vc[2] * c[2];
+      uv[(ov + v) * 2] = (cxp + clamp(g.uv[v * 2], 0, 1) * cw) / TS; uv[(ov + v) * 2 + 1] = (cyp + clamp(g.uv[v * 2 + 1], 0, 1) * cw) / TS;
+    }
+    for (let j = 0; j < g.idx.length; j++) idx[oi + j] = g.idx[j] + ov;
+    if (det3(m) < 0) for (let j = oi; j < oi + g.idx.length; j += 3) { const t = idx[j + 1]; idx[j + 1] = idx[j + 2]; idx[j + 2] = t; }
+    ov += g.pos.length / 3; oi += g.idx.length;
+  });
+  const cX = (x0 + x1) / 2, cZ = (z0 + z1) / 2; for (let i = 0; i < pos.length; i += 3) { pos[i] -= cX; pos[i + 1] -= y0; pos[i + 2] -= cZ; }
+  const id = newModelId(); S3.models.set(id, { geo: { pos, nrm, uv, col, idx }, atlas: null, name: 'Merged shape' });
+  change(() => {
+    const gone = new Set(); for (const o of items) { gone.add(o); if (o.kind === 'group') allKids(o).forEach(k => gone.add(k)); }
+    S3.objs = S3.objs.filter(o => !gone.has(o));
+    const o = addObj('model', { model: id }, { name: 'Merged shape', pos: [cX, y0, cZ], color: '#ffffff' }); o.tex = atlas; S3.multi.clear();
+  });
+  V.hud('Merged into one shape: you can sculpt across the joins now');
+}
+const det3 = (m) => m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+
+/* ---------- export ---------- */
+const s2l = (c) => Math.pow(c, 2.2);
+const exportList = (scope) => {
+  let objs = scope === 'sel' && selObj() ? [selObj()] : S3.objs.filter(o => !o.parent);
+  const out = []; for (const o of objs) { if (o.kind === 'group') out.push(...allKids(o).filter(k => k.kind !== 'group' && visW(k))); else if (visW(o)) out.push(o); }
+  return out.map(o => { const g = geoOf(o); if (!g || !g.idx.length) return null; const m = modelOf(o), nm = M4.nrm(m), n = g.pos.length / 3, P = new Float32Array(n * 3), N = new Float32Array(n * 3);
+    for (let v = 0; v < n; v++) { const q = M4.pt(m, [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]]); P.set(q.slice(0, 3), v * 3); const a = g.nrm[v * 3], b = g.nrm[v * 3 + 1], c = g.nrm[v * 3 + 2], X = nm[0] * a + nm[3] * b + nm[6] * c, Y = nm[1] * a + nm[4] * b + nm[7] * c, Z = nm[2] * a + nm[5] * b + nm[8] * c, l = Math.hypot(X, Y, Z) || 1; N.set([X / l, Y / l, Z / l], v * 3); }
+    let I = g.idx; if (det3(m) < 0) { I = I.slice(); for (let j = 0; j < I.length; j += 3) { const t = I[j + 1]; I[j + 1] = I[j + 2]; I[j + 2] = t; } }
+    const M = o.kind === 'model' ? S3.models.get(o.params.model) : null;
+    return { o, name: o.name.replace(/[^\w\- ]+/g, '').trim() || 'shape', P, N, T: g.uv, C: g.col, I, tex: o.tex || (M && M.atlas) || null, color: hex3(o.color) }; }).filter(Boolean);
+};
+const pngOf = (c) => new Promise(r => c.toBlob(b => b.arrayBuffer().then(a => r(new Uint8Array(a))), 'image/png'));
+async function exportGLB(list) {
+  const json = { asset: { version: '2.0', generator: 'Vela' }, scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [], materials: [], accessors: [], bufferViews: [], buffers: [], images: [], textures: [], samplers: [{ magFilter: 9729, minFilter: 9987 }] };
+  const chunks = []; let off = 0;
+  const view = (u8, target) => { const pad = (4 - off % 4) % 4; if (pad) { chunks.push(new Uint8Array(pad)); off += pad; } chunks.push(u8); json.bufferViews.push(Object.assign({ buffer: 0, byteOffset: off, byteLength: u8.byteLength }, target ? { target } : {})); off += u8.byteLength; return json.bufferViews.length - 1; };
+  const acc = (arr, type, ct, target, minmax) => { const bv = view(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), target); const a = { bufferView: bv, componentType: ct, count: arr.length / ({ VEC3: 3, VEC2: 2, SCALAR: 1 }[type]), type }; if (minmax) Object.assign(a, minmax); json.accessors.push(a); return json.accessors.length - 1; };
+  for (const e of list) {
+    let mn = [1e30, 1e30, 1e30], mx = [-1e30, -1e30, -1e30]; for (let i = 0; i < e.P.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], e.P[i + k]); mx[k] = Math.max(mx[k], e.P[i + k]); }
+    const attrs = { POSITION: acc(e.P, 'VEC3', 5126, 34962, { min: mn, max: mx }), NORMAL: acc(e.N, 'VEC3', 5126, 34962), TEXCOORD_0: acc(new Float32Array(e.T), 'VEC2', 5126, 34962) };
+    if (e.C) { const lc = new Float32Array(e.C.length); for (let i = 0; i < lc.length; i++) lc[i] = s2l(e.C[i]); attrs.COLOR_0 = acc(lc, 'VEC3', 5126, 34962); }
+    const mat = { name: e.name, pbrMetallicRoughness: { baseColorFactor: [...e.color.map(s2l), 1], metallicFactor: 0, roughnessFactor: .8 }, doubleSided: true };
+    if (e.tex) { const bv = view(await pngOf(e.tex)); json.images.push({ bufferView: bv, mimeType: 'image/png' }); json.textures.push({ source: json.images.length - 1, sampler: 0 }); mat.pbrMetallicRoughness.baseColorTexture = { index: json.textures.length - 1 }; mat.pbrMetallicRoughness.baseColorFactor = [1, 1, 1, 1]; }
+    json.materials.push(mat);
+    json.meshes.push({ name: e.name, primitives: [{ attributes: attrs, indices: acc(new Uint32Array(e.I), 'SCALAR', 5125, 34963), material: json.materials.length - 1 }] });
+    json.nodes.push({ name: e.name, mesh: json.meshes.length - 1 }); json.scenes[0].nodes.push(json.nodes.length - 1);
+  }
+  const bin = new Uint8Array(await new Blob(chunks).arrayBuffer()), binPad = (4 - bin.length % 4) % 4; json.buffers.push({ byteLength: bin.length + binPad });
+  if (!json.images.length) { delete json.images; delete json.textures; delete json.samplers; }
+  let js = new TextEncoder().encode(JSON.stringify(json)); const jp = (4 - js.length % 4) % 4;
+  const total = 12 + 8 + js.length + jp + 8 + bin.length + binPad, head = new DataView(new ArrayBuffer(20));
+  head.setUint32(0, 0x46546C67, true); head.setUint32(4, 2, true); head.setUint32(8, total, true); head.setUint32(12, js.length + jp, true); head.setUint32(16, 0x4E4F534A, true);
+  const bh = new DataView(new ArrayBuffer(8)); bh.setUint32(0, bin.length + binPad, true); bh.setUint32(4, 0x004E4942, true);
+  return new Blob([head, js, new Uint8Array(jp).fill(32), bh, bin, new Uint8Array(binPad)], { type: 'model/gltf-binary' });
+}
+async function exportOBJ(list, base) {
+  let obj = `# Vela 3D export\nmtllib ${base}.mtl\n`, mtl = '# Vela materials\n', vo = 0; const files = [];
+  for (const [k, e] of list.entries()) {
+    const mn = `${e.name.replace(/\s+/g, '_')}_${k + 1}`; obj += `o ${mn}\n`;
+    for (let v = 0; v < e.P.length / 3; v++) { const c = e.C ? [e.C[v * 3] * e.color[0], e.C[v * 3 + 1] * e.color[1], e.C[v * 3 + 2] * e.color[2]] : null; obj += `v ${e.P[v * 3].toFixed(5)} ${e.P[v * 3 + 1].toFixed(5)} ${e.P[v * 3 + 2].toFixed(5)}${c ? ' ' + c.map(x => x.toFixed(3)).join(' ') : ''}\n`; }
+    for (let v = 0; v < e.T.length / 2; v++) obj += `vt ${e.T[v * 2].toFixed(5)} ${(1 - e.T[v * 2 + 1]).toFixed(5)}\n`;
+    for (let v = 0; v < e.N.length / 3; v++) obj += `vn ${e.N[v * 3].toFixed(4)} ${e.N[v * 3 + 1].toFixed(4)} ${e.N[v * 3 + 2].toFixed(4)}\n`;
+    obj += `usemtl ${mn}\n`;
+    for (let j = 0; j < e.I.length; j += 3) { const a = e.I[j] + vo + 1, b = e.I[j + 1] + vo + 1, c = e.I[j + 2] + vo + 1; obj += `f ${a}/${a}/${a} ${b}/${b}/${b} ${c}/${c}/${c}\n`; }
+    vo += e.P.length / 3;
+    mtl += `newmtl ${mn}\nKd ${e.tex ? '1 1 1' : e.color.map(x => x.toFixed(3)).join(' ')}\nKa 0 0 0\nKs 0.1 0.1 0.1\nNs 20\nd 1\n`;
+    if (e.tex) { const tn = `${mn}.png`; mtl += `map_Kd ${tn}\n`; files.push({ name: tn, data: await pngOf(e.tex) }); }
+  }
+  const te = new TextEncoder();
+  return V.zip([{ name: `${base}.obj`, data: te.encode(obj) }, { name: `${base}.mtl`, data: te.encode(mtl) }, ...files]);
+}
+function exportSTL(list) {
+  let n = 0; for (const e of list) n += e.I.length / 3;
+  const dv = new DataView(new ArrayBuffer(84 + n * 50)); new TextEncoder().encodeInto('Vela 3D export (millimetres, Z up)', new Uint8Array(dv.buffer, 0, 80)); dv.setUint32(80, n, true);
+  let o = 84; const S = 100; // 1 unit = 100 mm; printers expect Z up
+  for (const e of list) for (let j = 0; j < e.I.length; j += 3) {
+    const p = [0, 1, 2].map(k => { const v = e.I[j + k]; return [e.P[v * 3] * S, -e.P[v * 3 + 2] * S, e.P[v * 3 + 1] * S]; }), f = unit(crs(sub(p[1], p[0]), sub(p[2], p[0])));
+    [f, ...p].forEach(q => { dv.setFloat32(o, q[0], true); dv.setFloat32(o + 4, q[1], true); dv.setFloat32(o + 8, q[2], true); o += 12; }); o += 2;
+  }
+  return new Blob([dv.buffer], { type: 'model/stl' });
+}
+function exportDialog() {
+  const so = selObj();
+  V.modal(`<h2>Export 3D</h2>
+    <div class="seg3" id="xfmt" style="display:flex;gap:6px;margin:10px 0"><button class="btn on" data-f="glb">GLB</button><button class="btn" data-f="obj">OBJ (.zip)</button><button class="btn" data-f="stl">STL</button></div>
+    <p class="hint" id="xhint" style="font-size:13px;opacity:.8"></p>
+    <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="radio" name="xs" value="all" ${so ? '' : 'checked'}> Everything in the scene</label>
+    <label style="display:flex;gap:8px;align-items:center;margin:8px 0;${so ? '' : 'opacity:.4'}"><input type="radio" name="xs" value="sel" ${so ? 'checked' : 'disabled'}> Only ${so ? esc(so.name) : 'the selected shape'}</label>
+    <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" data-go>Export</button></div>`, (m) => {
+    let fmt = 'glb'; const H = { glb: 'One file with shapes, colors and paint. Opens in Blender, Windows 3D Viewer, Procreate, web viewers and game engines.', obj: 'A .zip with the model (.obj), its materials (.mtl) and paint images (.png). Opens almost everywhere.', stl: 'For 3D printing: shape only, no colors. Saved in millimetres (1 grid square = 50 mm) with Z up.' };
+    const hint = m.querySelector('#xhint'); hint.textContent = H.glb;
+    m.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { fmt = b.dataset.f; m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('pri', x === b)); hint.textContent = H[fmt]; });
+    m.querySelector('[data-f=glb]').classList.add('pri');
+    m.querySelector('[data-x]').onclick = V.closeModal;
+    m.querySelector('[data-go]').onclick = async () => {
+      const scope = m.querySelector('input[name=xs]:checked').value, list = exportList(scope);
+      if (!list.length) { V.hud('Nothing to export'); return; }
+      const base = (scope === 'sel' && so ? so.name : (V.doc.name || 'Vela scene')).replace(/[^\w\- ]+/g, '').trim() || 'Vela 3D';
+      V.closeModal(); V.hud('Exporting…');
+      try {
+        const blob = fmt === 'glb' ? await exportGLB(list) : fmt === 'obj' ? await exportOBJ(list, base.replace(/\s+/g, '_')) : exportSTL(list);
+        await V.saveFile(`${base}.${fmt === 'obj' ? 'zip' : fmt}`, blob); V.hud('Exported');
+      } catch (e) { console.error(e); V.hud('Export failed: ' + (e.message || e)); }
+    };
+  });
+}
+V._sc = { sculptData, sculptRay, sculptGrid, makeSculptable, localRayT: (o, px, py) => { const inv = M4.inv(modelOf(o)), r = ray(px, py), a = M4.pt(inv, r.o).slice(0, 3), b = M4.pt(inv, [r.o[0] + r.d[0], r.o[1] + r.d[1], r.o[2] + r.d[2]]).slice(0, 3); return { o: a, d: unit(sub(b, a)) }; } };
+V._export3D = async (fmt, scope = 'all') => { const l = exportList(scope); return fmt === 'glb' ? exportGLB(l) : fmt === 'obj' ? exportOBJ(l, 'test') : exportSTL(l); }; // for tests
+
 /* ---------- placing the picture on the canvas ---------- */
 function renderTo(W, H, frac) {
   const vs = H / (canvas.height * frac) * (canvas.width / Math.max(1, canvas.getBoundingClientRect().width)), ss = W * 2 <= R3.max && H * 2 <= R3.max && W * H * 4 <= 48e6 ? 2 : 1;
@@ -1114,7 +1491,7 @@ V.scene3dSave = async (toPng) => {
   if (!S3.objs.length) return null;
   const files = [], objs = [];
   const used = new Set();
-  for (const o of S3.objs) { const e = { id: o.id, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
+  for (const o of S3.objs) { const e = { id: o.id, parent: o.parent || 0, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
   for (const id of used) { const M = S3.models.get(id); if (!M) continue; const g = M.geo, head = { v: g.pos.length / 3, i: g.idx.length, name: M.name }, hj = new TextEncoder().encode(JSON.stringify(head)), pad = (4 - (hj.length + 4) % 4) % 4;
     const parts = [new Uint32Array([hj.length + pad]), hj, new Uint8Array(pad).fill(32), g.pos, g.nrm, g.uv, g.col, g.idx]; files.push({ name: `scene3d/${id}.mesh`, data: new Uint8Array(await new Blob(parts).arrayBuffer()) }); if (M.atlas) files.push({ name: `scene3d/${id}.png`, data: await toPng(M.atlas) }); }
   files.unshift({ name: 'scene3d.json', data: new TextEncoder().encode(JSON.stringify({ objs, cam: S3.cam, look: S3.look })) });
