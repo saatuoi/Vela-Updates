@@ -216,15 +216,39 @@ void main(){ vec4 w = uM*vec4(aP,1.); vW = w.xyz; vN = uNM*aN; vT = aT; vC = aCo
 const FS_MESH = `#version 300 es
 precision highp float;
 in vec3 vW; in vec3 vN; in vec2 vT; in vec3 vC;
-uniform vec3 uCol, uL, uCam; uniform float uAmb, uShine, uId; uniform int uStyle; uniform sampler2D uTex; uniform bool uHasTex;
+uniform vec3 uCol, uCam; uniform float uAmb, uId; uniform int uStyle; uniform sampler2D uTex; uniform bool uHasTex;
+uniform float uGloss, uMetal, uGlow, uGlass;
+uniform int uLN; uniform int uLType[8]; uniform vec3 uLPos[8], uLDir[8], uLCol[8]; uniform vec2 uLCone[8];
 layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
+vec3 env(vec3 r){ return mix(vec3(.16,.14,.17), vec3(.92,.95,1.), smoothstep(-.25,.65,r.y)) + vec3(1.,.97,.9)*pow(max(r.y,0.),40.)*.6; }
 void main(){
   vec3 N = normalize(vN), Vd = normalize(uCam - vW); if (dot(N,Vd) < 0.) N = -N;
   vec3 alb = uCol*vC; if (uHasTex) { vec4 t = texture(uTex, vT); alb = t.rgb + alb*(1.-t.a); }
-  float d = max(dot(N,uL),0.), hemi = .78 + .22*N.y; vec3 c;
-  if (uStyle == 1) { float b = d > .55 ? 1. : d > .12 ? .55 : .22; c = alb*(uAmb*hemi + (1.-uAmb)*b); }
-  else if (uStyle == 2) c = alb;
-  else { vec3 H = normalize(uL + Vd); c = alb*(uAmb*hemi + (1.-uAmb)*d) + vec3(uShine*pow(max(dot(N,H),0.), 48.)*step(0.,d)); }
+  float hemi = .78 + .22*N.y; vec3 c = vec3(0.);
+  if (uStyle == 2) { c = alb; }
+  else {
+    vec3 F0 = mix(vec3(.04), alb, uMetal), dif = alb*(1.-uMetal)*(1.-uGlass*.7);
+    float sp = exp2(1. + uGloss*11.);
+    vec3 sum = vec3(0.);
+    for (int i = 0; i < 8; i++) {
+      if (i >= uLN) break;
+      vec3 L; float att = 1.;
+      if (uLType[i] == 0) L = -uLDir[i];
+      else { vec3 d = uLPos[i] - vW; float dist = length(d); L = d/max(dist,1e-4); att = 2./(1. + dist*dist*.5);
+        if (uLType[i] == 2) att *= smoothstep(uLCone[i].x, uLCone[i].y, dot(-L, uLDir[i])); }
+      float nl = max(dot(N,L),0.);
+      if (uStyle == 1) { float bnd = nl > .55 ? 1. : nl > .12 ? .55 : .22; sum += alb*bnd*uLCol[i]*att; continue; }
+      vec3 H = normalize(L + Vd); float nh = max(dot(N,H),0.), vh = max(dot(Vd,H),0.);
+      vec3 F = F0 + (1.-F0)*pow(1.-vh,5.);
+      vec3 spec = F*pow(nh, sp)*(sp+8.)/25.*mix(.15, 1., uGloss);
+      sum += (dif*nl + spec*nl)*uLCol[i]*att;
+    }
+    if (uStyle == 1) c = alb*uAmb*hemi + sum*(1.-uAmb);
+    else {
+      vec3 R = reflect(-Vd, N), Fv = F0 + (1.-F0)*pow(1.-max(dot(N,Vd),0.),5.);
+      c = dif*uAmb*hemi + sum*(1.-uAmb*.5) + env(R)*Fv*mix(.08, 1., uGloss*uGloss)*(uAmb*.6+.4) + alb*uGlow*1.6;
+    }
+  }
   o0 = vec4(c,1.); o1 = vec4(N*.5+.5, uId/255.);
 }`;
 const VS_LINE = `#version 300 es
@@ -255,8 +279,11 @@ const FS_GRID = `#version 300 es
 precision highp float; in vec3 vP; uniform vec4 uC; uniform vec3 uT; layout(location=0) out vec4 o0;
 void main(){ float f = clamp(1. - length(vP.xz - uT.xz)/9., 0., 1.); float a = uC.a*f*f; o0 = vec4(uC.rgb*a, a); }`;
 const VS_SHADOW = `#version 300 es
-layout(location=0) in vec3 aP; uniform mat4 uVP, uM; uniform vec3 uL; uniform float uG;
-void main(){ vec4 w = uM*vec4(aP,1.); float h = max(w.y - uG, 0.); vec3 p = w.xyz - uL*(h/max(uL.y,.15)); p.y = uG + .0015; gl_Position = uVP*vec4(p,1.); }`;
+layout(location=0) in vec3 aP; uniform mat4 uVP, uM; uniform vec3 uL; uniform float uG; uniform bool uPt;
+void main(){ vec4 w = uM*vec4(aP,1.); vec3 p;
+  if (uPt) { float k = (uL.y - uG)/max(uL.y - w.y, .02); p = uL + (w.xyz - uL)*min(k, 40.); }
+  else { float h = max(w.y - uG, 0.); p = w.xyz - uL*(h/max(uL.y,.15)); }
+  p.y = uG + .0015; gl_Position = uVP*vec4(p,1.); }`;
 const VS_FULL = `#version 300 es
 const vec2 P[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3)); void main(){ gl_Position = vec4(P[gl_VertexID],0,1); }`;
 const FS_COMP = `#version 300 es
@@ -384,8 +411,8 @@ const LOOK0 = { style: 'soft', outline: true, outW: 2, outCol: '#1b1220', edges:
 const S3 = { models: new Map(), objs: [], sel: null, cam: { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }, look: Object.assign({}, LOOK0), mode: 'view', moveAxis: 'ground', snap: true, buildH: 0, bsel: -1, texSize: V.isIOS ? 1024 : 2048 };
 V.scene3d = S3;
 let uid = 1;
-const NAMES = { model: 'Model', cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
-const restY = { model: 0, cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, extrude: .5, lathe: 0, built: 0 };
+const NAMES = { light: 'Light', group: 'Group', model: 'Model', cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
+const restY = { light: 2, group: 0, model: 0, cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, extrude: .5, lathe: 0, built: 0 };
 const PALETTE = ['#d9d4dc', '#e6b8c9', '#b9d6e8', '#c9e3c2', '#f0dcae', '#d2c4ef'];
 function addObj(kind, params, extra) {
   const n = S3.objs.length;
@@ -407,6 +434,22 @@ function camVP(w, h, frac = 1) {
   else proj = M4.persp(2 * Math.atan(Math.tan(L.lens * D2R / 2) * frac), asp, near, far);
   return { vp: M4.mul(proj, view), e, near: L.flat ? -S3.cam.dist * 2 : near, far, ortho: L.flat };
 }
+/* every light that's on: the built-in sun plus any light shapes */
+const aimDir = (o) => { const a = o.rot[0] * D2R, b = o.rot[1] * D2R; return [-Math.sin(b) * Math.sin(a), -Math.cos(a), -Math.cos(b) * Math.sin(a)]; };
+const LTYPE = { sun: 0, bulb: 1, spot: 2, flood: 2 };
+function gatherLights() {
+  const L = S3.look, out = [];
+  if (L.sunOn !== false) { const d = lightDir(), k = L.sunPower ?? 1, c = hex3(L.sunColor || '#ffffff'); out.push({ type: 0, pos: [d[0] * 50, d[1] * 50, d[2] * 50], dir: [-d[0], -d[1], -d[2]], col: c.map(v => v * k), cone: [0, 0], shadow: true, soft: .02 }); }
+  for (const o of S3.objs) {
+    if (o.kind !== 'light' || !o.params.on || !visW(o)) continue; const P = o.params, m = modelOf(o), t = LTYPE[P.type] ?? 1;
+    const ang = (P.type === 'flood' ? (P.angle || 70) : (P.angle || 35)) * D2R / 2, edge = P.type === 'flood' ? .35 : .12;
+    out.push({ obj: o, type: t, pos: [m[12], m[13], m[14]], dir: aimDir(o), col: hex3(P.color || '#ffffff').map(v => v * (P.power ?? 1)), cone: [Math.cos(ang), Math.cos(ang * (1 - edge))], shadow: P.shadow !== false, soft: P.size ?? .1 });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+const MAT0 = { gloss: .3, metal: 0, glow: 0, glass: 0, ior: 1.5 };
+const matOf = (o) => Object.assign({}, MAT0, o.mat || {});
 const lightDir = () => { const L = S3.look, a = L.lightAz * D2R, e = L.lightEl * D2R; return [Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)]; };
 
 /* ================= drawing a frame ================= */
@@ -416,14 +459,19 @@ function drawScene(t, cam, opts) {
   gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
   gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [.5, .5, .5, 0]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.depthMask(true);
-  const Ld = lightDir(), objs = S3.objs.filter(visW);
+  const objs = S3.objs.filter(visW);
   const styleN = { soft: 0, toon: 1, flat: 2, wire: 0 }[L.style] ?? 0;
   if (L.style !== 'wire') {
     gl.useProgram(P.mesh.p); const u = P.mesh.u;
-    gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform3fv(u.uL, Ld); gl.uniform3fv(u.uCam, cam.e); gl.uniform1f(u.uAmb, L.amb); gl.uniform1f(u.uShine, L.shine); gl.uniform1i(u.uStyle, styleN); gl.uniform1i(u.uTex, 0);
+    gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform3fv(u.uCam, cam.e); gl.uniform1f(u.uAmb, L.amb); gl.uniform1i(u.uStyle, styleN); gl.uniform1i(u.uTex, 0);
+    const LS = gatherLights(), f3 = (k) => { const a = new Float32Array(24); LS.forEach((l, i) => a.set(l[k], i * 3)); return a; };
+    gl.uniform1i(u.uLN, LS.length); gl.uniform1iv(u['uLType[0]'], new Int32Array(8).map((_, i) => LS[i] ? LS[i].type : 0));
+    gl.uniform3fv(u['uLPos[0]'], f3('pos')); gl.uniform3fv(u['uLDir[0]'], f3('dir')); gl.uniform3fv(u['uLCol[0]'], f3('col'));
+    { const a = new Float32Array(16); LS.forEach((l, i) => a.set(l.cone, i * 2)); gl.uniform2fv(u['uLCone[0]'], a); }
     objs.forEach((o, i) => {
       const G = gpuOf(o); if (!G.n) return; const m = modelOf(o);
       gl.uniformMatrix4fv(u.uM, false, m); gl.uniformMatrix3fv(u.uNM, false, M4.nrm(m)); gl.uniform3fv(u.uCol, hex3(o.color)); gl.uniform1f(u.uId, (S3.objs.indexOf(o) + 1) % 255);
+      { const mt = matOf(o); gl.uniform1f(u.uGloss, mt.gloss); gl.uniform1f(u.uMetal, mt.metal); gl.uniform1f(u.uGlow, mt.glow); gl.uniform1f(u.uGlass, mt.glass); }
       const tx = texOf(o); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tx); gl.uniform1i(u.uHasTex, tx ? 1 : 0);
       gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0);
     });
@@ -436,8 +484,14 @@ function drawScene(t, cam, opts) {
   }
   if (L.shadow && L.style !== 'wire') {
     gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.EQUAL, 0, 255); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
-    gl.useProgram(P.shadow.p); const u = P.shadow.u; gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform3fv(u.uL, Ld); gl.uniform1f(u.uG, 0); gl.uniform4fv(u.uC, [.05, .02, .07, .28]);
-    for (const o of objs) { const G = gpuOf(o); if (!G.n) continue; gl.uniformMatrix4fv(u.uM, false, modelOf(o)); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
+    gl.useProgram(P.shadow.p); const u = P.shadow.u; gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform1f(u.uG, 0);
+    const LS = gatherLights().filter(l => l.shadow).slice(0, 4), tot = LS.reduce((s, l) => s + Math.max(...l.col), 0) || 1;
+    for (const l of LS) {
+      if (l.type !== 0 && l.pos[1] <= .05) continue;
+      gl.clear(gl.STENCIL_BUFFER_BIT); gl.uniform1i(u.uPt, l.type === 0 ? 0 : 1); gl.uniform3fv(u.uL, l.type === 0 ? [-l.dir[0], -l.dir[1], -l.dir[2]] : l.pos);
+      gl.uniform4fv(u.uC, [.05, .02, .07, .32 * Math.min(1, Math.max(...l.col) / tot * 1.2)]);
+      for (const o of objs) { if (o.kind === 'light' || matOf(o).glow > .5) continue; const G = gpuOf(o); if (!G.n) continue; gl.uniformMatrix4fv(u.uM, false, modelOf(o)); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
+    }
     gl.disable(gl.STENCIL_TEST);
   }
   // lines: object edges (wire style / edges option / built shapes)
@@ -564,7 +618,7 @@ let root = null, gl = null, canvas = null, tgt = null, needs = true, raf = 0, hi
 const req = () => { needs = true; if (!raf && root) raf = requestAnimationFrame(frame); };
 V.req3d = req;
 function frame() {
-  raf = 0; if (!root || !needs) return; needs = false;
+  raf = 0; if (!root || !needs || S3.paused) return; needs = false;
   const r = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2), w = Math.max(2, Math.round(r.width * dpr)), h = Math.max(2, Math.round(r.height * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ss = dpr >= 2 || w * h > 3e6 ? 1 : 2;
@@ -581,7 +635,7 @@ const frameRect = () => { const r = canvas.getBoundingClientRect(), d = V.doc, a
 const placeFrame = () => { const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
 
 /* ---------- history (inside the 3D workspace) ---------- */
-const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
+const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, mat: o.mat || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
 let pendingBefore = null;
 const begin = () => { if (!pendingBefore) pendingBefore = { s: snapState(), sel: S3.sel && S3.sel.id }; };
 const commit = () => {
@@ -609,7 +663,7 @@ V.open3D = (opts = {}) => {
   root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
     <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
     <button class="hb" data-h="guide" title="Put the picture on a faded layer to draw over">Place as guide</button><button class="hb pri" data-h="place" title="Put the picture on a new layer">Place on canvas</button><button class="hb" data-h="done">Done</button></header>
-    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Import</h4><button data-imp="1" title="FBX, OBJ (+MTL), GLB/glTF, STL, PLY — select textures too, or a .zip">${SV('<path d="M16 4v15M10 13l6 6 6-6"/><path d="M5 21v5h22v-5"/>')}Import model</button><h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
+    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Lights</h4>${[['sun', '☀', 'Sun'], ['bulb', '💡', 'Bulb'], ['spot', '🔦', 'Spot'], ['flood', '▤', 'Flood']].map(([t, i, l]) => `<button data-light="${t}"><span style="font-size:22px;line-height:30px">${i}</span>${l}</button>`).join('')}<h4>Import</h4><button data-imp="1" title="FBX, OBJ (+MTL), GLB/glTF, STL, PLY — select textures too, or a .zip">${SV('<path d="M16 4v15M10 13l6 6 6-6"/><path d="M5 21v5h22v-5"/>')}Import model</button><h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
     <div class="view"><canvas></canvas><canvas class="giz"></canvas><div class="frame"></div><div class="tip"></div></div><div class="side"></div></div>`;
   document.body.appendChild(root);
   canvas = $('canvas', root);
@@ -618,6 +672,7 @@ V.open3D = (opts = {}) => {
   // GPU objects belong to the old context
   for (const o of S3.objs) { o._gpu = null; o._gtex = null; } tgt = null; R3.dotVao = null; R3.pick = null;
   $$('[data-m]', root).forEach(b => b.onclick = () => setMode(b.dataset.m));
+  $$('[data-light]', root).forEach(b => b.onclick = () => addLight(b.dataset.light));
   $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : {}); if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
   $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.fbx,.obj,.mtl,.glb,.gltf,.bin,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
   root.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
@@ -718,7 +773,20 @@ function panel() {
     <p class="hint">Shift while sculpting smooths · Alt digs in · Mirror copies your strokes to the other side of the shape.</p>`;
   }
   if (m === 'move') h += `<h3>Move</h3>${seg3('moveAxis', S3.moveAxis, [['ground', 'On the floor'], ['up', 'Up / down']])}`;
-  if (o) {
+  if (o && o.kind === 'light') {
+    const P = o.params, shapes = S3.objs.filter(x => x.kind !== 'light' && x.kind !== 'group' && !x.parent);
+    h += `<h3>${esc(o.name)}</h3><div class="row2"><button class="hb ${P.on ? 'pri' : ''}" data-a="lightToggle" style="${P.on ? 'background:var(--acc);color:#fff' : ''}">${P.on ? 'On' : 'Off'}</button><input type="color" data-k="lcolor" value="${P.color}" title="Light color"><button class="hb" data-a="rename">Rename</button><button class="hb" data-a="dup">Duplicate</button><button class="hb" data-a="del">Delete</button></div>
+    ${row('Brightness', 'lpow', 0, 6, .05, P.power)}${P.type === 'spot' || P.type === 'flood' ? row('Beam width', 'lang', 5, 150, 1, P.angle, '°') : ''}${row('Softness', 'lsize', 0, 1, .02, P.size ?? .1)}
+    <label class="chk"><input type="checkbox" data-k="lshadow" ${P.shadow !== false ? 'checked' : ''}> Casts shadows</label>
+    ${P.type !== 'bulb' ? `<div class="row2" style="align-items:center"><span class="hint" style="margin:0 6px 0 0">Aim at</span><select data-k="laim" style="flex:1;background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:5px"><option value="">Choose…</option><option value="center">Center of the view</option>${shapes.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>` : ''}
+    <p class="hint">Drag the arrows to move the light${P.type !== 'bulb' ? '; use Turn mode on its icon to point it' : ''}.</p>`;
+  } else if (o) {
+    const mt = matOf(o), presets = [['matte', 'Matte'], ['plastic', 'Plastic'], ['glossy', 'Glossy'], ['metal', 'Metal'], ['chrome', 'Chrome'], ['gold', 'Gold'], ['glass', 'Glass'], ['glow', 'Glow']];
+    h += `<h3>Material</h3><div class="seg3" data-s="matPreset" style="flex-wrap:wrap">${presets.map(([k, l]) => `<button data-v="${k}" style="flex:0 0 23%">${l}</button>`).join('')}</div>
+    ${row('Gloss', 'mgloss', 0, 1, .02, mt.gloss)}${row('Metal', 'mmetal', 0, 1, .02, mt.metal)}${row('Glass', 'mglass', 0, 1, .02, mt.glass)}${row('Glow', 'mglow', 0, 2, .05, mt.glow)}
+    <p class="hint">Glass bends light in the realistic render. Glow makes a shape light up its surroundings there too.</p>`;
+  }
+  if (o && o.kind !== 'light') {
     h += `<h3>${esc(o.name)}</h3><div class="row2"><input type="color" data-k="ocolor" value="${o.color}" title="Shape color"><button class="hb" data-a="rename">Rename</button><button class="hb" data-a="dup">Duplicate</button><button class="hb" data-a="del">Delete</button></div>
     ${row('Width', 's0', .05, 6, .05, o.scl[0])}${row('Height', 's1', .05, 6, .05, o.scl[1])}${row('Depth', 's2', .05, 6, .05, o.scl[2])}
     ${row('Spin', 'r1', -180, 180, 1, o.rot[1], '°')}${row('Tip', 'r0', -180, 180, 1, o.rot[0], '°')}${row('Roll', 'r2', -180, 180, 1, o.rot[2], '°')}
@@ -732,7 +800,7 @@ function panel() {
     <label class="chk"><input type="checkbox" data-k="edges" ${L.edges ? 'checked' : ''}> Show edges</label>
     <label class="chk"><input type="checkbox" data-k="hidden" ${L.hidden ? 'checked' : ''}> Show hidden lines (construction)</label>
     <label class="chk"><input type="checkbox" data-k="shadow" ${L.shadow ? 'checked' : ''}> Shadow on the floor</label>
-    <h3>Light</h3>${row('Direction', 'lightAz', -180, 180, 1, L.lightAz, '°')}${row('Height', 'lightEl', 5, 90, 1, L.lightEl, '°')}${row('Fill light', 'amb', 0, 1, .05, L.amb)}${row('Shine', 'shine', 0, 1, .05, L.shine)}
+    <h3>Main sun</h3><label class="chk"><input type="checkbox" data-k="sunOn" ${L.sunOn !== false ? 'checked' : ''}> Sun on</label>${row('Direction', 'lightAz', -180, 180, 1, L.lightAz, '°')}${row('Height', 'lightEl', 5, 90, 1, L.lightEl, '°')}${row('Brightness', 'sunPower', 0, 4, .05, L.sunPower ?? 1)}<div class="row2"><input type="color" data-k="sunColor" value="${L.sunColor || '#ffffff'}"><span class="hint" style="margin:0;align-self:center">Sun color</span></div>${row('Fill light', 'amb', 0, 1, .05, L.amb)}<button class="hb pri" data-a="render" style="width:100%;margin-top:8px;background:var(--acc);color:#fff">✨ Realistic render…</button>
     <h3>Camera</h3>${row('Lens', 'lens', 10, 100, 1, L.lens, '°')}
     <label class="chk"><input type="checkbox" data-k="flat" ${L.flat ? 'checked' : ''}> Flat view (no perspective)</label>
     <label class="chk"><input type="checkbox" data-k="grid" ${L.grid ? 'checked' : ''}> Floor grid</label>
@@ -741,7 +809,7 @@ function panel() {
   sd.innerHTML = h; sd.scrollTop = keepScroll;
   $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; const x = S3.objs.find(q => q.id === +b.dataset.o); if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { const r = rootOf(x); if (S3.multi.has(r.id)) S3.multi.delete(r.id); else S3.multi.add(r.id); S3.sel = r; panel(); req(); return; } S3.multi.clear(); S3.inGroup = x.parent ? rootOf(x).id : 0; S3.sel = x; S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
   $$('[data-vis]', sd).forEach(b => b.onclick = () => { const x = S3.objs.find(q => q.id === +b.dataset.vis); change(() => x.visible = !x.visible); });
-  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else L[n] = v; panel(); req(); });
+  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else if (n === 'matPreset') { const so = selObj(); if (so) change(() => { so.mat = Object.assign({}, MAT0, MATP[v]); }); return; } else L[n] = v; panel(); req(); });
   $$('[data-mir]', sd).forEach(b => b.onclick = () => { const k = +b.dataset.mir; SC.mirror[k] = !SC.mirror[k]; panel(); });
   $$('[data-r]', sd).forEach(i => {
     const out = i.nextElementSibling, k = i.dataset.r;
@@ -751,6 +819,9 @@ function panel() {
       if (k in L) L[k] = v;
       else if (k === 'buildH') S3.buildH = v;
       else if (k === 'scR') SC.radius = v; else if (k === 'scS') SC.strength = v;
+      else if (k === 'sunPower') L.sunPower = v;
+      else if (so && so.kind === 'light' && ['lpow', 'lang', 'lsize'].includes(k)) { begin(); so.params = Object.assign({}, so.params, { [{ lpow: 'power', lang: 'angle', lsize: 'size' }[k]]: v }); }
+      else if (so && ['mgloss', 'mmetal', 'mglass', 'mglow'].includes(k)) { begin(); so.mat = Object.assign(matOf(so), { [k.slice(1)]: v }); }
       else if (k === 'bsize' || k === 'bop') { const b = V.brushById(V.toolBrush.brush); if (b) { b[k === 'bsize' ? 'size' : 'opacity'] = v; V.ui && V.ui.syncSliders && V.ui.syncSliders(); } }
       else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
       req();
@@ -759,8 +830,8 @@ function panel() {
   });
   $$('[data-k]', sd).forEach(i => {
     const k = i.dataset.k;
-    if (i.type === 'checkbox') i.onchange = () => { if (k === 'snap') S3.snap = i.checked; else if (k === 'scInv') SC.invert = i.checked; else L[k] = i.checked; panel(); req(); };
-    else i.oninput = () => { const so = selObj(); if (k === 'ocolor' && so) { begin(); so.color = i.value; } else if (k === 'pcolor') { if (V.setColor) V.setColor(i.value); else V.color = i.value; } else if (k === 'outCol') L.outCol = i.value; req(); };
+    if (i.type === 'checkbox') i.onchange = () => { if (k === 'snap') S3.snap = i.checked; else if (k === 'scInv') SC.invert = i.checked; else if (k === 'lshadow') { const so = selObj(); begin(); so.params = Object.assign({}, so.params, { shadow: i.checked }); commit(); } else L[k] = i.checked; panel(); req(); };
+    else i.oninput = () => { const so = selObj(); if (k === 'ocolor' && so) { begin(); so.color = i.value; } else if (k === 'pcolor') { if (V.setColor) V.setColor(i.value); else V.color = i.value; } else if (k === 'outCol') L.outCol = i.value; else if (k === 'sunColor') L.sunColor = i.value; else if (k === 'lcolor' && so) { begin(); so.params = Object.assign({}, so.params, { color: i.value }); } else if (k === 'laim' && so && i.value) { aimAt(so, i.value); commit(); panel(); } req(); };
     if (i.type === 'color') i.onchange = () => { commit(); panel(); };
   });
   $$('[data-a]', sd).forEach(b => b.onclick = () => ACTS[b.dataset.a]());
@@ -771,7 +842,20 @@ const delPoint = () => {
   change(() => { const P = o.params; P.pts.splice(i, 1); P.edges = P.edges.filter(([a, b]) => a !== i && b !== i).map(([a, b]) => [a > i ? a - 1 : a, b > i ? b - 1 : b]); o._ver++; S3.bsel = -1; });
 };
 const VIEWS = { front: [0, 8], side: [90, 8], top: [0, 89], threeq: [35, 22] };
+const MATP = { matte: { gloss: .05 }, plastic: { gloss: .45 }, glossy: { gloss: .85 }, metal: { gloss: .6, metal: 1 }, chrome: { gloss: .97, metal: 1 }, gold: { gloss: .8, metal: 1 }, glass: { gloss: .98, glass: 1 }, glow: { gloss: .2, glow: 1.2 } };
+function addLight(type) {
+  const so = selObj(), tgt = so && so.kind !== 'light' ? (() => { const m = modelOf(so); return [m[12], m[13] + .4, m[14]]; })() : [S3.cam.tgt[0], .5, S3.cam.tgt[2]];
+  const n = S3.objs.filter(o => o.kind === 'light').length, a = (n * 1.7 + .6);
+  const pos = { sun: [Math.cos(a) * 3, 4, Math.sin(a) * 3], bulb: [tgt[0] + Math.cos(a) * 1.2, 1.6, tgt[2] + Math.sin(a) * 1.2], spot: [tgt[0] + Math.cos(a) * 2, 2.8, tgt[2] + Math.sin(a) * 2], flood: [tgt[0] + Math.cos(a) * 2.6, 2.2, tgt[2] + Math.sin(a) * 2.6] }[type];
+  const P = { type, on: true, color: type === 'bulb' ? '#ffd9a0' : '#ffffff', power: { sun: .8, bulb: 1.4, spot: 2.2, flood: 1.6 }[type], angle: type === 'flood' ? 80 : 35, size: type === 'sun' ? .03 : .12, shadow: true };
+  let o; change(() => { o = addObj('light', P, { name: { sun: 'Sun', bulb: 'Bulb', spot: 'Spotlight', flood: 'Flood light' }[type], pos, color: '#ffffff' }); aimAtPoint(o, tgt); });
+  V.hud(type === 'bulb' ? 'Bulb added: drag its arrows to move it' : `${o.name} added, pointing at ${so && so.kind !== 'light' ? so.name : 'the middle'}`);
+}
+function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
+function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
+  lightToggle: () => { const o = selObj(); if (o && o.kind === 'light') change(() => { o.params = Object.assign({}, o.params, { on: !o.params.on }); }); },
+  render: () => V.render3DDialog && V.render3DDialog(),
   addDetail, group: groupSel, ungroup, merge: mergeSel, exportDlg: exportDialog,
   multiMode: () => { S3.multiMode = !S3.multiMode; if (!S3.multiMode && S3.multi.size < 2) S3.multi.clear(); panel(); },
   enterGroup: () => { const o = selObj(); if (o && o.kind === 'group') { S3.inGroup = o.id; V.hud('Editing inside the group: tap a part to change it'); panel(); } },
@@ -987,7 +1071,7 @@ function gizmo() {
 }
 function drawGizmo() {
   const gc = $('.giz', root); if (!gc) return; if (gc.width !== canvas.width || gc.height !== canvas.height) { gc.width = canvas.width; gc.height = canvas.height; }
-  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height);
+  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height); drawLightIcons(g);
   const G = gizmo(); if (!G) return; const d = G.dpr;
   // draw the arrows furthest from the viewer first
   for (const a of G.arrows.slice().sort((p, q) => Math.hypot(p.x1 - p.x0, p.y1 - p.y0) - Math.hypot(q.x1 - q.x0, q.y1 - q.y0))) {
@@ -1001,6 +1085,26 @@ function drawGizmo() {
   }
   g.fillStyle = '#fff'; g.strokeStyle = '#000a'; g.lineWidth = 1.5 * d; g.beginPath(); g.arc(G.c[0], G.c[1], 4.5 * d, 0, 6.283); g.fill(); g.stroke();
 }
+/* light icons */
+function lightScreen() {
+  const w = canvas.width, h = canvas.height, cam = camVP(w, h), out = [];
+  for (const o of S3.objs) { if (o.kind !== 'light' || !visW(o)) continue; const m = modelOf(o), q = M4.pt(cam.vp, [m[12], m[13], m[14]]); if (q[3] <= 0) continue; out.push({ o, x: (q[0] + 1) / 2 * w, y: (1 - q[1]) / 2 * h, m, vp: cam.vp }); }
+  return out;
+}
+function drawLightIcons(g) {
+  const dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width), r = 13 * dpr;
+  for (const L of lightScreen()) {
+    const P = L.o.params, on = P.on, col = P.color || '#fff', sel = L.o === selObj();
+    if (P.type !== 'bulb') { const d = aimDir(L.o), q = M4.pt(L.vp, [L.m[12] + d[0] * .9, L.m[13] + d[1] * .9, L.m[14] + d[2] * .9]); if (q[3] > 0) { g.setLineDash([5 * dpr, 4 * dpr]); g.strokeStyle = on ? col : '#888'; g.globalAlpha = .8; g.lineWidth = 1.5 * dpr; g.beginPath(); g.moveTo(L.x, L.y); g.lineTo((q[0] + 1) / 2 * g.canvas.width, (1 - q[1]) / 2 * g.canvas.height); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; } }
+    g.beginPath(); g.arc(L.x, L.y, r, 0, 6.283); g.fillStyle = on ? '#1b1220ee' : '#1b122088'; g.fill(); g.lineWidth = (sel ? 3 : 1.5) * dpr; g.strokeStyle = sel ? '#d12f86' : on ? col : '#777'; g.stroke();
+    g.fillStyle = on ? col : '#777'; g.strokeStyle = on ? col : '#777'; g.lineWidth = 1.6 * dpr;
+    if (P.type === 'sun') { g.beginPath(); g.arc(L.x, L.y, r * .35, 0, 6.283); g.fill(); for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; g.beginPath(); g.moveTo(L.x + Math.cos(a) * r * .5, L.y + Math.sin(a) * r * .5); g.lineTo(L.x + Math.cos(a) * r * .75, L.y + Math.sin(a) * r * .75); g.stroke(); } }
+    else if (P.type === 'bulb') { g.beginPath(); g.arc(L.x, L.y - r * .12, r * .42, 0, 6.283); g.fill(); g.fillRect(L.x - r * .2, L.y + r * .28, r * .4, r * .25); }
+    else if (P.type === 'spot') { g.beginPath(); g.moveTo(L.x - r * .2, L.y - r * .5); g.lineTo(L.x + r * .2, L.y - r * .5); g.lineTo(L.x + r * .5, L.y + r * .45); g.lineTo(L.x - r * .5, L.y + r * .45); g.closePath(); g.fill(); }
+    else { g.fillRect(L.x - r * .55, L.y - r * .4, r * 1.1, r * .8); g.fillStyle = '#1b1220'; for (let k = 0; k < 3; k++) g.fillRect(L.x - r * .45 + k * r * .33, L.y - r * .3, r * .22, r * .6); }
+  }
+}
+const lightHit = (p) => { const dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width); let best = null, bd = 18 * dpr; for (const L of lightScreen()) { const d = Math.hypot(L.x - p.x, L.y - p.y); if (d < bd) { bd = d; best = L.o; } } return best; };
 /* which arrow is under this point (device px) */
 function gizHit(p) {
   const G = gizmo(); if (!G) return null; let best = null, bd = 16 * G.dpr;
@@ -1038,7 +1142,7 @@ function bindView() {
     if (m === 'build') { buildDown(p, e); return; }
     const gh = gizHit(p);
     if (gh) { begin(); gizHover = gh.a.k; act = { kind: 'axis', o: gh.o, a: gh.a, start: p, last: p, pos0: gh.o.pos.slice(), commit: true }; req(); return; }
-    const hit = m === 'view' ? pickAt([[p.x, p.y]])[0] : pickAt([[p.x, p.y]])[0];
+    const lh = lightHit(p), hit = lh ? { obj: lh } : pickAt([[p.x, p.y]])[0];
     if (hit) {
       const r = rootOf(hit.obj), pick = S3.inGroup && rootOf(hit.obj).id === S3.inGroup ? hit.obj : r;
       if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { if (S3.multi.has(pick.id)) S3.multi.delete(pick.id); else S3.multi.add(pick.id); if (S3.sel && !S3.multi.size) S3.multi.add(S3.sel.id); S3.sel = pick; panel(); req(); act = { kind: 'orbit', last: p }; return; }
@@ -1197,7 +1301,7 @@ function sculptRay(sc, o, d) {
 }
 /* turn a shape into a sculptable mesh with enough detail */
 function makeSculptable(o) {
-  if (o.kind === 'group') return null;
+  if (o.kind === 'group' || o.kind === 'light') return null;
   if (o.kind === 'built' && !(gpuOf(o).faces)) { V.hud('Add some faces first (close a loop of lines)'); return null; }
   let M = o.kind === 'model' ? S3.models.get(o.params.model) : null;
   const shared = M && S3.objs.some(x => x !== o && x.kind === 'model' && x.params.model === o.params.model);
@@ -1339,7 +1443,7 @@ function mergeSel() {
   let items = [...S3.multi].map(id => S3.objs.find(o => o.id === id)).filter(Boolean).map(rootOf);
   if (items.length < 2 && selObj() && selObj().kind === 'group') items = [selObj()];
   items = items.filter((o, i, a) => a.indexOf(o) === i);
-  const leaves = []; for (const o of items) { if (o.kind === 'group') leaves.push(...allKids(o).filter(k => k.kind !== 'group' && k.visible)); else leaves.push(o); }
+  const leaves = []; for (const o of items) { if (o.kind === 'group') leaves.push(...allKids(o).filter(k => k.kind !== 'group' && k.kind !== 'light' && k.visible)); else if (o.kind !== 'light') leaves.push(o); }
   if (leaves.length < 2) { V.hud('Select two or more shapes (or a group) to merge'); return; }
   const TS = S3.texSize, n = leaves.length, gN = Math.ceil(Math.sqrt(n)), cs = TS / gN, pad = Math.max(2, cs * .01), atlas = mk(TS, TS), ag = cx(atlas);
   let nv = 0, ni = 0; const gs = leaves.map(o => { const g = geoOf(o); nv += g.pos.length / 3; ni += g.idx.length; return g; });
@@ -1475,6 +1579,9 @@ function renderTo(W, H, frac) {
   return c;
 }
 V._v3d = { pointOnScreen: (i) => { const o = selObj(), r = canvas.getBoundingClientRect(), k = r.width / canvas.width, q = toScreen(o.params.pts[i], modelOf(o)); return [r.left + q[0] * k, r.top + q[1] * k]; } }; // for tests
+V._3dk = { S3, geoOf, modelOf, M4, camVP, frameRect: () => frameRect(), visW, hex3, gatherLights, matOf, aimDir, canvas: () => canvas,
+  place: (c, name) => { close3D(); V.structOp('place render', () => { const f = V.frame(), d = V.doc, n = V.newLayer(name, (() => { if (c.width === d.w && c.height === d.h) return c; const c2 = mk(d.w, d.h), g = cx(c2); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, d.w, d.h); return c2; })()); f.layers.splice(f.li + 1, 0, n); f.li++; }); V.changed(); V.hud('Render placed on a new layer'); },
+  pause: (on) => { S3.paused = on; if (!on) req(); } };
 V.render3D = (W, H) => renderTo(W, H, frameRect().frac); // for tests
 function place(guide) {
   const d = V.doc, k = Math.min(1, R3.max / Math.max(d.w, d.h)), W = Math.round(d.w * k), H = Math.round(d.h * k);
@@ -1491,7 +1598,7 @@ V.scene3dSave = async (toPng) => {
   if (!S3.objs.length) return null;
   const files = [], objs = [];
   const used = new Set();
-  for (const o of S3.objs) { const e = { id: o.id, parent: o.parent || 0, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
+  for (const o of S3.objs) { const e = { id: o.id, parent: o.parent || 0, mat: o.mat || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
   for (const id of used) { const M = S3.models.get(id); if (!M) continue; const g = M.geo, head = { v: g.pos.length / 3, i: g.idx.length, name: M.name }, hj = new TextEncoder().encode(JSON.stringify(head)), pad = (4 - (hj.length + 4) % 4) % 4;
     const parts = [new Uint32Array([hj.length + pad]), hj, new Uint8Array(pad).fill(32), g.pos, g.nrm, g.uv, g.col, g.idx]; files.push({ name: `scene3d/${id}.mesh`, data: new Uint8Array(await new Blob(parts).arrayBuffer()) }); if (M.atlas) files.push({ name: `scene3d/${id}.png`, data: await toPng(M.atlas) }); }
   files.unshift({ name: 'scene3d.json', data: new TextEncoder().encode(JSON.stringify({ objs, cam: S3.cam, look: S3.look })) });
