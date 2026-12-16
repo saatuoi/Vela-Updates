@@ -622,8 +622,8 @@ const TIPS = {
   sculpt: 'Drag on a shape to sculpt it · Shift = smooth · Alt = dig in · fingers orbit when Pencil-only is on',
   view: 'Drag to orbit · two fingers or right-drag to pan · pinch or scroll to zoom · tap a shape to select it, then drag its arrows to move it',
   move: 'Drag an arrow to move along X (left/right), Y (up/down) or Z (front/back) · hold Shift for fine steps · or drag the shape itself across the floor',
-  turn: 'Drag a shape to turn it · sideways spins, up/down tips it over',
-  size: 'Drag up to grow, down to shrink · stretch one direction with the sliders',
+  turn: 'Drag a colored ring to turn the selected shape (green spins, red tips, blue rolls) · or drag the shape itself · Shift snaps to 15°',
+  size: 'Drag a corner to resize the selected shape · red handles: width, green: height · or drag the shape up/down',
   paint: 'Paint right onto the shapes with your current Vela brush and color · fingers orbit when Pencil-only is on',
   erase: 'Erase paint from the shapes',
   build: 'Tap the floor to place points · each new point joins the last one · tap a point to join a line to it · tap the selected point again to stop · closed loops become faces',
@@ -678,7 +678,7 @@ V.open3D = (opts = {}) => {
   if (root) { if (opts.add) addFrom(opts.add); return; }
   if (V.float) V.applyFloat();
   root = document.createElement('div'); root.id = 'v3d';
-  root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
+  root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}${({ move: ' (G)', turn: ' (R)', size: ' (S)' })[m] || ''}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
     <button class="hb" data-h="mini" title="3D reference panel: a small 3D window that stays over your canvas while you draw">🗗</button><button class="hb" data-h="turn" title="Turntable: export a spinning view as GIF or video">⟳</button><button class="hb" data-h="match" title="Match drawing: show your drawing through the 3D view to line the camera up with it">◐</button>
     <span class="minibar"><button data-mb="full" title="Open the full 3D workspace">⤢ Full</button><button data-mb="close" title="Close">✕</button></span>
     <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
@@ -790,6 +790,7 @@ function onKey(e) {
   if ((k === 'delete' || k === 'backspace') && !mod) { e.preventDefault(); e.stopPropagation(); if (S3.mode === 'build' && S3.bsel >= 0) delPoint(); else delObj(); return; }
   if (S3.rrot) { if (k === 'escape') { e.preventDefault(); e.stopPropagation(); rrotEnd(false); return; } if (k === 'enter') { e.preventDefault(); e.stopPropagation(); rrotEnd(true); return; } if ('xyzt'.includes(k) && k.length === 1) { e.preventDefault(); e.stopPropagation(); const R2 = S3.rrot, nx = k === 't' ? 'twist' : k; R2.axis = R2.axis === nx ? 'view' : nx; turnBone(R2.o, R2.k, R2.q0, R2.axis, R2.ang); V.hud(R2.axis === 'view' ? 'Turning toward you' : R2.axis === 'twist' ? 'Twisting along the bone' : 'Turning around ' + R2.axis.toUpperCase()); return; } }
   if (k === 'r' && !mod && S3.mode === 'pose') { e.preventDefault(); e.stopPropagation(); if (S3.rrot) rrotEnd(true); else rrotStart(); return; }
+  if (!mod && S3.mode !== 'pose' && S3.mode !== 'build' && ({ g: 'move', r: 'turn', s: 'size' })[k] && !S3.rrot) { e.preventDefault(); e.stopPropagation(); setMode({ g: 'move', r: 'turn', s: 'size' }[k]); V.hud({ g: 'Move', r: 'Turn', s: 'Size' }[k] + ': drag the handles around the selected shape'); return; }
   if (k === 'escape') { e.preventDefault(); e.stopPropagation(); if (S3.mode === 'build' && S3.bsel >= 0) { S3.bsel = -1; req(); } else close3D(); return; }
   e.stopPropagation(); // keep Vela's own shortcuts out of the 3D view
 }
@@ -1454,7 +1455,7 @@ function gizmo() {
 }
 function drawGizmo() {
   const gc = $('.giz', root); if (!gc) return; if (gc.width !== canvas.width || gc.height !== canvas.height) { gc.width = canvas.width; gc.height = canvas.height; }
-  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height); drawLightIcons(g); drawRig(g);
+  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height); drawLightIcons(g); drawRig(g); drawTS(g);
   const G = gizmo(); if (!G) return; const d = G.dpr;
   // draw the arrows furthest from the viewer first
   for (const a of G.arrows.slice().sort((p, q) => Math.hypot(p.x1 - p.x0, p.y1 - p.y0) - Math.hypot(q.x1 - q.x0, q.y1 - q.y0))) {
@@ -1489,6 +1490,46 @@ function drawLightIcons(g) {
 }
 const lightHit = (p) => { const dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width); let best = null, bd = 18 * dpr; for (const L of lightScreen()) { const d = Math.hypot(L.x - p.x, L.y - p.y); if (d < bd) { bd = d; best = L.o; } } return best; };
 /* which arrow is under this point (device px) */
+/* ---------- turn rings and size handles (Turn and Size modes) ---------- */
+function tsGizmo() {
+  const o = selObj(), m = S3.mode; if (!o || !visW(o) || o.kind === 'light' || (m !== 'turn' && m !== 'size')) return null;
+  const w = canvas.width, h = canvas.height, cam = camVP(w, h), dpr = w / Math.max(1, canvas.getBoundingClientRect().width), wm = modelOf(o), q = M4.pt(cam.vp, [wm[12], wm[13], wm[14]]); if (q[3] <= 0) return null;
+  const c = [(q[0] + 1) / 2 * w, (1 - q[1]) / 2 * h], R0 = 92 * dpr;
+  if (m === 'turn') return { o, m, c, dpr, rings: [{ k: 'y', l: 'Spin', col: '#59d98e', rx: R0, ry: R0 * .34 }, { k: 'x', l: 'Tip', col: '#ff5a6e', rx: R0 * .34, ry: R0 }, { k: 'z', l: 'Roll', col: '#5aa8ff', rx: R0 * 1.18, ry: R0 * 1.18 }] };
+  const b = R0 * .8; return { o, m, c, dpr, b, hs: [{ k: 'all', x: c[0] + b, y: c[1] - b }, { k: 'all', x: c[0] - b, y: c[1] - b }, { k: 'all', x: c[0] + b, y: c[1] + b }, { k: 'all', x: c[0] - b, y: c[1] + b }, { k: 'x', x: c[0] + b, y: c[1], col: '#ff5a6e' }, { k: 'x', x: c[0] - b, y: c[1], col: '#ff5a6e' }, { k: 'y', x: c[0], y: c[1] - b, col: '#59d98e' }, { k: 'y', x: c[0], y: c[1] + b, col: '#59d98e' }] };
+}
+function tsHit(p) {
+  const G = tsGizmo(); if (!G) return null; const tol = 11 * G.dpr;
+  if (G.m === 'turn') { let best = null, bd = tol; for (const r of G.rings) for (let i = 0; i < 96; i++) { const a = i / 96 * 6.2832, d = Math.hypot(p.x - (G.c[0] + Math.cos(a) * r.rx), p.y - (G.c[1] + Math.sin(a) * r.ry)); if (d < bd) { bd = d; best = r; } } return best && { G, r: best, id: 'ts' + best.k }; }
+  let best = null, bd = 14 * G.dpr; for (const hh of G.hs) { const d = Math.hypot(p.x - hh.x, p.y - hh.y); if (d < bd) { bd = d; best = hh; } } return best && { G, hh: best, id: 'ts' + best.k };
+}
+function drawTS(g) {
+  const G = tsGizmo(); if (!G) return; const d = G.dpr, c = G.c;
+  g.save(); g.font = `600 ${11.5 * d}px Outfit, system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  if (G.m === 'turn') for (const r of G.rings) {
+    const on = gizHover === 'ts' + r.k; g.lineWidth = (on ? 5 : 3) * d + 3 * d; g.strokeStyle = '#0008'; g.beginPath(); g.ellipse(c[0], c[1], r.rx, r.ry, 0, 0, 6.2832); g.stroke();
+    g.lineWidth = (on ? 5 : 3) * d; g.strokeStyle = on ? '#fff' : r.col; g.stroke();
+    const lx = r.k === 'y' ? c[0] + r.rx + 22 * d : r.k === 'x' ? c[0] : c[0] + r.rx * .72, ly = r.k === 'y' ? c[1] : r.k === 'x' ? c[1] - r.ry - 12 * d : c[1] - r.ry * .72 - 8 * d;
+    g.lineWidth = 3 * d; g.strokeStyle = '#000b'; g.strokeText(r.l, lx, ly); g.fillStyle = on ? '#fff' : r.col; g.fillText(r.l, lx, ly);
+  } else {
+    const b = G.b; g.setLineDash([6 * d, 5 * d]); g.lineWidth = 1.5 * d; g.strokeStyle = '#ffffffaa'; g.strokeRect(c[0] - b, c[1] - b, b * 2, b * 2); g.setLineDash([]);
+    for (const hh of G.hs) { const on = gizHover === 'ts' + hh.k, r = (hh.k === 'all' ? 7 : 6) * d * (on ? 1.3 : 1); g.fillStyle = on ? '#fff' : hh.col || '#f2c94c'; g.strokeStyle = '#000b'; g.lineWidth = 1.5 * d; g.beginPath(); if (hh.k === 'all') g.rect(hh.x - r, hh.y - r, r * 2, r * 2); else g.arc(hh.x, hh.y, r, 0, 6.2832); g.fill(); g.stroke(); }
+    g.lineWidth = 3 * d; g.strokeStyle = '#000b'; g.fillStyle = '#fff'; const t = 'corners: all · red: width · green: height'; g.strokeText(t, c[0], c[1] + b + 18 * d); g.fillText(t, c[0], c[1] + b + 18 * d);
+  }
+  g.fillStyle = '#fff'; g.strokeStyle = '#000a'; g.lineWidth = 1.5 * d; g.beginPath(); g.arc(c[0], c[1], 4 * d, 0, 6.283); g.fill(); g.stroke(); g.restore();
+}
+function tsDrag(a, p, e) {
+  const o = a.o, c = a.c, wrap = (x) => ((x + 180) % 360 + 360) % 360 - 180;
+  if (a.r) { const k = a.r.k, i = { x: 0, y: 1, z: 2 }[k]; let v;
+    if (k === 'y') v = a.rot0[1] + (p.x - a.start.x) / a.dpr * .6; else if (k === 'x') v = a.rot0[0] + (p.y - a.start.y) / a.dpr * .6;
+    else { const ang = Math.atan2(p.y - c[1], p.x - c[0]); if (a.a0 === undefined) a.a0 = ang; let dd = ang - a.a0; v = a.rot0[2] - dd * 180 / Math.PI; }
+    if (e.shiftKey) v = Math.round(v / 15) * 15; o.rot = o.rot.slice(); o.rot[i] = wrap(v);
+  } else { const k = a.hh.k, d0 = a.d0, d1 = k === 'x' ? Math.abs(p.x - c[0]) : k === 'y' ? Math.abs(p.y - c[1]) : Math.hypot(p.x - c[0], p.y - c[1]), f = clamp(d1 / Math.max(1, d0), .02, 50);
+    o.scl = k === 'all' ? a.scl0.map(v => clamp(v * f, .02, 50)) : a.scl0.map((v, j) => j === (k === 'x' ? 0 : 1) ? clamp(v * f, .02, 50) : v);
+    if (e.shiftKey) o.scl = o.scl.map(v => Math.round(v * 10) / 10 || .1);
+  }
+  req(); if (!a.t || Date.now() - a.t > 120) { a.t = Date.now(); panel(); }
+}
 function gizHit(p) {
   const G = gizmo(); if (!G) return null; let best = null, bd = 16 * G.dpr;
   for (const a of G.arrows) {
@@ -1530,6 +1571,8 @@ function bindView() {
     }
     if (m === 'pose' && !fingerNav) { const r = rigDown(p, e); act = r ? Object.assign(r, { last: p, start: p }) : { kind: 'orbit', last: p }; return; }
     if (m === 'build') { buildDown(p, e); return; }
+    const th = (e.button || 0) === 0 ? tsHit(p) : null;
+    if (th) { begin(); gizHover = th.id; const G = th.G; act = { kind: 'ts', o: G.o, r: th.r, hh: th.hh, c: G.c, dpr: G.dpr, start: p, last: p, rot0: G.o.rot.slice(), scl0: G.o.scl.slice(), d0: th.hh ? (th.hh.k === 'x' ? Math.abs(p.x - G.c[0]) : th.hh.k === 'y' ? Math.abs(p.y - G.c[1]) : Math.hypot(p.x - G.c[0], p.y - G.c[1])) : 0, commit: true }; req(); return; }
     const gh = gizHit(p);
     if (gh) { begin(); gizHover = gh.a.k; act = { kind: 'axis', o: gh.o, a: gh.a, start: p, last: p, pos0: gh.o.pos.slice(), commit: true }; req(); return; }
     const lh = lightHit(p), hit = lh ? { obj: lh } : pickAt([[p.x, p.y]])[0];
@@ -1545,7 +1588,7 @@ function bindView() {
   });
   canvas.addEventListener('pointermove', (e) => {
     if (S3.rrot && !ptrs.has(e.pointerId)) { rrotMove(pos(e)); return; }
-    if (!ptrs.has(e.pointerId)) { if (e.pointerType !== 'touch') { const h = gizHit(pos(e)), k = h ? h.a.k : null; if (k !== gizHover) { gizHover = k; canvas.style.cursor = k ? 'grab' : ''; req(); } } return; } const p = pos(e); ptrs.set(e.pointerId, p);
+    if (!ptrs.has(e.pointerId)) { if (e.pointerType !== 'touch') { const pp = pos(e), th = tsHit(pp), h = th ? null : gizHit(pp), k = th ? th.id : h ? h.a.k : null; if (k !== gizHover) { gizHover = k; canvas.style.cursor = k ? 'grab' : ''; req(); } } return; } const p = pos(e); ptrs.set(e.pointerId, p);
     if (gest && ptrs.size >= 2) {
       const [a, b] = [...ptrs.values()], d = Math.hypot(a.cx - b.cx, a.cy - b.cy), mm = [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2];
       S3.cam.dist = clamp(gest.dist * gest.d / Math.max(10, d), .3, 80); panBy(mm[0] - gest.m[0], mm[1] - gest.m[1]); gest.m = mm; req(); return;
@@ -1571,6 +1614,7 @@ function bindView() {
     else if (act.kind === 'pose') rigDrag(act, p);
     else if (act.kind === 'rigmove') rigMoveDrag(act, p);
     else if (act.kind === 'rotbone') { const a = act.axis === 'twist' ? (p.x - act.start.x) * .012 : (() => { const an = Math.atan2(p.y - act.c[1], p.x - act.c[0]); if (act.a0 === null) act.a0 = an; return -(an - act.a0); })(); turnBone(act.o, act.k, act.q0, act.axis, a); }
+    else if (act.kind === 'ts') tsDrag(act, p, e);
     else if (act.kind === 'axis') { const a = act.a, o = act.o, t = ((p.x - act.start.x) * a.dx + (p.y - act.start.y) * a.dy) / Math.max(1e-3, a.ppu); const i = 'xyz'.indexOf(a.k); let v = act.pos0[i] + t; if (S3.snap && !e.shiftKey) v = Math.round(v * 8) / 8; o.pos[i] = v; }
     act.last = p; req();
   });
@@ -1585,7 +1629,7 @@ function bindView() {
     if (a.kind === 'bdrag') { buildUp(a); return; }
     if (a.kind === 'pose' || a.kind === 'rotbone') { commit(); panel(); return; }
     if (a.kind === 'rigmove') { const M = S3.models.get(a.o.params.model); if (M) M._rig = null; rigBind(a.o); commit(); panel(); req(); return; }
-    if (a.kind === 'axis') { gizHover = null; canvas.style.cursor = ''; req(); }
+    if (a.kind === 'axis' || a.kind === 'ts') { gizHover = null; canvas.style.cursor = ''; req(); }
     if (a.commit) { commit(); panel(); }
     if (a.kind === 'orbit' && a.tap && S3.mode !== 'paint' && S3.mode !== 'erase' && S3.mode !== 'sculpt') { S3.sel = null; S3.multi.clear(); S3.inGroup = 0; panel(); req(); }
   };
