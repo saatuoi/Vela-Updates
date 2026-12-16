@@ -582,6 +582,14 @@ css.textContent = `
 #v3d .chk{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:13px}
 #v3d input[type=color]{width:38px;height:28px;border:0;background:none;padding:0}
 #v3d .hint{font-size:12.5px;color:var(--mute);margin:6px 0}
+#v3d .minibar,#v3d .rsz{display:none}
+#v3d.mini{inset:auto;right:18px;bottom:18px;width:var(--mw,400px);height:var(--mh,320px);border-radius:14px;overflow:hidden;box-shadow:0 18px 50px #000c;border:1px solid var(--line);z-index:40;padding:0}
+#v3d.mini header .modes,#v3d.mini header [data-h],#v3d.mini header .sp,#v3d.mini .adds,#v3d.mini .side,#v3d.mini .tip,#v3d.mini .frame{display:none}
+#v3d.mini header{padding:4px 6px 4px 10px;cursor:move;flex-wrap:nowrap}#v3d.mini header h2{display:block!important;font-size:13px;margin:0}
+#v3d.mini .body{grid-template-columns:1fr!important;grid-template-rows:1fr!important}
+#v3d.mini .minibar{display:flex;gap:4px;margin-left:auto}#v3d .minibar button{padding:3px 8px;border-radius:6px;background:var(--panel2);font-size:12px}
+#v3d.mini .rsz{display:block;position:absolute;left:0;top:0;width:18px;height:18px;cursor:nwse-resize;z-index:5;background:linear-gradient(135deg,#fff6 0 30%,transparent 30%)}
+#v3d .camref{position:absolute;pointer-events:none;display:none;object-fit:fill}
 @media (max-width:900px){#v3d .body{grid-template-columns:70px minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(150px,38%)}#v3d .side{grid-column:1/-1;border-left:0;border-top:1px solid var(--line)}#v3d .modes button span{display:none}#v3d header h2{display:none}}
 `;
 document.head.appendChild(css);
@@ -637,7 +645,8 @@ function frame() {
 }
 /* the dashed frame = what lands on the canvas */
 const frameRect = () => { const r = canvas.getBoundingClientRect(), d = V.doc, asp = d.w / d.h, m = .9; let fw = r.width * m, fh = fw / asp; if (fh > r.height * m) { fh = r.height * m; fw = fh * asp; } return { x: (r.width - fw) / 2, y: (r.height - fh) / 2, w: fw, h: fh, frac: fh / r.height }; };
-const placeFrame = () => { const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
+const placeFrame = () => { matchPos();
+ const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
 
 /* ---------- history (inside the 3D workspace) ---------- */
 const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
@@ -668,10 +677,12 @@ V.open3D = (opts = {}) => {
   if (V.float) V.applyFloat();
   root = document.createElement('div'); root.id = 'v3d';
   root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
+    <button class="hb" data-h="mini" title="Shrink to a small 3D window that stays over your canvas while you draw">Reference panel</button><button class="hb" data-h="turn" title="Export a spinning view as GIF or video">Turntable</button><button class="hb" data-h="match" title="Show your drawing through the 3D view to line the camera up with it">Match drawing</button>
+    <span class="minibar"><button data-mb="full" title="Open the full 3D workspace">⤢ Full</button><button data-mb="close" title="Close">✕</button></span>
     <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
     <button class="hb" data-h="guide" title="Put the picture on a faded layer to draw over">Place as guide</button><button class="hb pri" data-h="place" title="Put the picture on a new layer">Place on canvas</button><button class="hb" data-h="done">Done</button></header>
     <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Lights</h4>${[['sun', '☀', 'Sun'], ['bulb', '💡', 'Bulb'], ['spot', '🔦', 'Spot'], ['flood', '▤', 'Flood']].map(([t, i, l]) => `<button data-light="${t}"><span style="font-size:22px;line-height:30px">${i}</span>${l}</button>`).join('')}<h4>Import</h4><button data-imp="1" title="FBX, OBJ (+MTL), GLB/glTF, DAE, BLEND, STL, PLY — select textures too, or a .zip">${SV('<path d="M16 4v15M10 13l6 6 6-6"/><path d="M5 21v5h22v-5"/>')}Import model</button><h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
-    <div class="view"><canvas></canvas><canvas class="giz"></canvas><div class="frame"></div><div class="tip"></div></div><div class="side"></div></div>`;
+    <div class="view"><canvas></canvas><canvas class="giz"></canvas><canvas class="camref"></canvas><div class="frame"></div><div class="rsz"></div><div class="tip"></div></div><div class="side"></div></div>`;
   document.body.appendChild(root);
   canvas = $('canvas', root);
   try { gl = R3.gl && R3.canvas === canvas ? R3.gl : glInit(canvas); R3.canvas = canvas; } catch (e) { console.error(e); gl = null; }
@@ -684,6 +695,12 @@ V.open3D = (opts = {}) => {
   $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.fbx,.obj,.mtl,.glb,.gltf,.bin,.dae,.blend,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
   root.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
   root.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const fs = [...(e.dataTransfer?.files || [])]; if (fs.length) importFiles(fs); });
+  $('[data-h=mini]', root).onclick = () => setMini(true);
+  $('[data-mb=full]', root).onclick = () => setMini(false);
+  $('[data-mb=close]', root).onclick = () => close3D();
+  $('[data-h=turn]', root).onclick = turntableDialog;
+  $('[data-h=match]', root).onclick = () => { S3.match = !S3.match; matchRef(); };
+  miniDrag();
   $('[data-h=undo]', root).onclick = undo; $('[data-h=redo]', root).onclick = redoF;
   $('[data-h=done]', root).onclick = close3D;
   $('[data-h=place]', root).onclick = () => place(false);
@@ -693,12 +710,13 @@ V.open3D = (opts = {}) => {
   bindView();
   if (!S3.objs.length && !opts.add && !opts.empty) { addObj('cube'); }
   if (opts.add) addFrom(opts.add);
+  if (opts.mini) setMini(true);
   setMode(opts.add ? 'view' : (S3.mode === 'build' && selObj()?.kind !== 'built' ? 'view' : S3.mode));
   addEventListener('resize', req); addEventListener('keydown', onKey, true);
   req();
 };
 function close3D() {
-  if (!root) return; endPaint();
+  if (!root) return; S3.match = false; endPaint();
   removeEventListener('resize', req); removeEventListener('keydown', onKey, true);
   for (const o of S3.objs) { o._gpu = null; o._gtex = null; }
   const lose = gl && gl.getExtension('WEBGL_lose_context'); freeTarget(tgt); tgt = null; R3.pick = null; if (lose) lose.loseContext();
@@ -736,6 +754,7 @@ function setMode(m, silent) {
   $('.tip', root).textContent = TIPS[m]; panel(); req();
 }
 function onKey(e) {
+  if (root && root.classList.contains('mini')) return;
   if (!root || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   if (mod && k === 'z') { e.preventDefault(); e.stopPropagation(); e.shiftKey ? redoF() : undo(); return; }
@@ -828,6 +847,7 @@ function panel() {
     <label class="chk"><input type="checkbox" data-k="shadow" ${L.shadow ? 'checked' : ''}> Shadow on the floor</label>
     <h3>Main sun</h3><label class="chk"><input type="checkbox" data-k="sunOn" ${L.sunOn !== false ? 'checked' : ''}> Sun on</label>${row('Direction', 'lightAz', -180, 180, 1, L.lightAz, '°')}${row('Height', 'lightEl', 5, 90, 1, L.lightEl, '°')}${row('Brightness', 'sunPower', 0, 4, .05, L.sunPower ?? 1)}<div class="row2"><input type="color" data-k="sunColor" value="${L.sunColor || '#ffffff'}"><span class="hint" style="margin:0;align-self:center">Sun color</span></div>${row('Fill light', 'amb', 0, 1, .05, L.amb)}<button class="hb pri" data-a="render" style="width:100%;margin-top:8px;background:var(--acc);color:#fff">✨ Realistic render…</button>
     <h3>Camera</h3>${row('Lens', 'lens', 10, 100, 1, L.lens, '°')}
+    ${S3.match ? row('Drawing shows', 'matchOp', .1, .9, .05, S3.matchOp ?? .5) : ''}
     <label class="chk"><input type="checkbox" data-k="flat" ${L.flat ? 'checked' : ''}> Flat view (no perspective)</label>
     <label class="chk"><input type="checkbox" data-k="grid" ${L.grid ? 'checked' : ''}> Floor grid</label>
     <label class="chk"><input type="checkbox" data-k="frame" ${L.frame ? 'checked' : ''}> Show canvas frame</label>
@@ -848,7 +868,7 @@ function panel() {
       else if (k === 'buildH') S3.buildH = v;
       else if (k === 'scR') SC.radius = v; else if (k === 'scS') SC.strength = v; else if (k === 'inkW') S3.inkW = v;
       else if (k === 'plop' && so && so.players) { const l = so.players[so.pli || 0]; if (l) { l.op = v; PL.comp(so); } }
-      else if (k === 'sunPower') L.sunPower = v;
+      else if (k === 'sunPower') L.sunPower = v; else if (k === 'matchOp') { S3.matchOp = v; matchPos(); }
       else if (so && so.kind === 'light' && ['lpow', 'lang', 'lsize'].includes(k)) { begin(); so.params = Object.assign({}, so.params, { [{ lpow: 'power', lang: 'angle', lsize: 'size' }[k]]: v }); }
       else if (so && ['mgloss', 'mmetal', 'mglass', 'mglow'].includes(k)) { begin(); so.mat = Object.assign(matOf(so), { [k.slice(1)]: v }); }
       else if (k === 'bsize' || k === 'bop') { const b = V.brushById(V.toolBrush.brush); if (b) { b[k === 'bsize' ? 'size' : 'opacity'] = v; V.ui && V.ui.syncSliders && V.ui.syncSliders(); } }
@@ -1765,6 +1785,69 @@ function exportDialog() {
 }
 V._sc = { sculptData, sculptRay, sculptGrid, makeSculptable, localRayT: (o, px, py) => { const inv = M4.inv(modelOf(o)), r = ray(px, py), a = M4.pt(inv, r.o).slice(0, 3), b = M4.pt(inv, [r.o[0] + r.d[0], r.o[1] + r.d[1], r.o[2] + r.d[2]]).slice(0, 3); return { o: a, d: unit(sub(b, a)) }; } };
 V._export3D = async (fmt, scope = 'all') => { const l = exportList(scope); return fmt === 'glb' ? exportGLB(l) : fmt === 'obj' ? exportOBJ(l, 'test') : exportSTL(l); }; // for tests
+
+
+/* ---------- small 3D reference window over the canvas ---------- */
+function setMini(on) {
+  if (!root) return; endPaint(); root.classList.toggle('mini', on); S3.mini = on;
+  if (on) { setMode('view'); $('h2', root).textContent = '3D reference'; } else $('h2', root).textContent = S3.editLayer ? '3D · ' + S3.editLayer.name : '3D';
+  panel(); setTimeout(req, 30); req();
+}
+function miniDrag() {
+  const hd = $('header', root), rs = $('.rsz', root);
+  hd.addEventListener('pointerdown', (e) => { if (!root.classList.contains('mini') || e.target.closest('button')) return; e.preventDefault(); const r = root.getBoundingClientRect(), sx = e.clientX, sy = e.clientY, R0 = innerWidth - r.right, B0 = innerHeight - r.bottom;
+    const mv = (ev) => { root.style.right = clamp(R0 - (ev.clientX - sx), 0, innerWidth - 120) + 'px'; root.style.bottom = clamp(B0 - (ev.clientY - sy), 0, innerHeight - 60) + 'px'; };
+    const upf = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', upf); }; addEventListener('pointermove', mv); addEventListener('pointerup', upf); });
+  rs.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); const r = root.getBoundingClientRect(), sx = e.clientX, sy = e.clientY;
+    const mv = (ev) => { root.style.setProperty('--mw', clamp(r.width - (ev.clientX - sx), 220, innerWidth - 40) + 'px'); root.style.setProperty('--mh', clamp(r.height - (ev.clientY - sy), 160, innerHeight - 80) + 'px'); req(); };
+    const upf = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', upf); req(); }; addEventListener('pointermove', mv); addEventListener('pointerup', upf); });
+}
+V.toggle3DRef = () => { if (root && root.classList.contains('mini')) close3D(); else if (root) setMini(true); else V.open3D({ mini: true }); };
+
+/* ---------- match drawing: the canvas shows through the 3D view ---------- */
+function matchRef() {
+  if (!root) return; const c = $('.camref', root), b = $('[data-h=match]', root); b.style.background = S3.match ? 'var(--acc)' : ''; b.style.color = S3.match ? '#fff' : '';
+  if (S3.match) { const d = V.doc, f = V.flatten(V.frame(), true, Math.min(1, 1600 / Math.max(d.w, d.h))); c.width = f.width; c.height = f.height; cx(c).drawImage(f, 0, 0); c.style.display = 'block'; c.style.opacity = S3.matchOp ?? .5; V.hud('Your drawing shows through: orbit, zoom and change Lens until the floor and shapes line up'); }
+  else c.style.display = 'none';
+  matchPos(); panel();
+}
+function matchPos() { if (!root || !S3.match) return; const c = $('.camref', root), q = frameRect(); Object.assign(c.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px', opacity: S3.matchOp ?? .5 }); }
+
+/* ---------- turntable: a spinning view as GIF or video ---------- */
+function turntableDialog() {
+  V.modal(`<h2>Turntable</h2><p style="font-size:13px;opacity:.8">The camera circles your 3D scene once, using the canvas frame.</p>
+    <label class="field"><span>Frames</span><input type="range" id="ttn" min="12" max="120" step="12" value="36"><output>36</output></label>
+    <label class="field"><span>Seconds</span><input type="range" id="tts" min="1" max="12" value="4"><output>4</output></label>
+    <label class="field"><span>Size (longest side)</span><input type="range" id="ttz" min="240" max="1920" step="40" value="720"><output>720</output></label>
+    <label class="field"><span>Background</span><select id="ttb"><option value="doc">Canvas color</option><option value="clear">See-through (GIF only)</option><option value="dark">Dark</option></select></label>
+    <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn" data-go="video">Video</button><button class="btn pri" data-go="gif">GIF</button></div>`, (m) => {
+    m.querySelectorAll('input[type=range]').forEach(i => i.oninput = () => i.nextElementSibling.textContent = i.value);
+    m.querySelector('[data-x]').onclick = V.closeModal;
+    m.querySelectorAll('[data-go]').forEach(b => b.onclick = async () => {
+      const n = +m.querySelector('#ttn').value, secs = +m.querySelector('#tts').value, z = +m.querySelector('#ttz').value, bg = m.querySelector('#ttb').value, fmt = b.dataset.go; V.closeModal();
+      const d = V.doc, asp = d.w / d.h, W = Math.round(asp >= 1 ? z : z * asp) & ~1, H = Math.round(asp >= 1 ? z / asp : z) & ~1, frac = frameRect().frac, yaw0 = S3.cam.yaw, frames = [];
+      const tip = $('.tip', root);
+      try {
+        for (let k = 0; k < n; k++) {
+          S3.cam.yaw = yaw0 + 360 * k / n; tip.textContent = `Turntable: frame ${k + 1} of ${n}`; await new Promise(r => setTimeout(r, 0));
+          const c = renderTo(W, H, frac); if (bg !== 'clear' || fmt === 'video') { const f = mk(W, H), g = cx(f); g.fillStyle = bg === 'dark' ? '#151017' : d.bg; g.fillRect(0, 0, W, H); g.drawImage(c, 0, 0); frames.push(f); } else frames.push(c);
+        }
+        S3.cam.yaw = yaw0; req(); tip.textContent = 'Encoding…';
+        const name = (V.doc.name || 'Vela') + ' turntable';
+        if (fmt === 'gif') { const delay = Math.max(2, Math.round(secs * 100 / n)), blob = await V.encodeGIF(frames, W, H, frames.map(() => delay), bg === 'clear', (p) => tip.textContent = `Encoding GIF ${Math.round(p * 100)}%`); await V.saveFile(name + '.gif', blob); }
+        else {
+          const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'], type = types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)); if (!type) throw new Error('This system can\'t record video; try GIF');
+          const c = mk(W, H), g = cx(c), st = c.captureStream(Math.round(n / secs)), rec = new MediaRecorder(st, { mimeType: type, videoBitsPerSecond: 8e6 }), chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data); const done = new Promise(r => rec.onstop = r);
+          g.drawImage(frames[0], 0, 0); rec.start(); for (let loop = 0; loop < 2; loop++) for (const f of frames) { g.drawImage(f, 0, 0); await new Promise(r => setTimeout(r, secs * 1000 / n)); } rec.stop(); await done;
+          await V.saveFile(name + (type.includes('mp4') ? '.mp4' : '.webm'), new Blob(chunks, { type: type.split(';')[0] }));
+        }
+        V.hud('Turntable saved');
+      } catch (e) { console.error(e); V.hud('Turntable failed: ' + (e.message || e)); }
+      S3.cam.yaw = yaw0; tip.textContent = TIPS[S3.mode]; req();
+    });
+  });
+}
+V._turntable = async (n, W, H) => { const frames = [], yaw0 = S3.cam.yaw; for (let k = 0; k < n; k++) { S3.cam.yaw = yaw0 + 360 * k / n; frames.push(renderTo(W, H, frameRect().frac)); } S3.cam.yaw = yaw0; return frames; }; // for tests
 
 /* ---------- placing the picture on the canvas ---------- */
 function renderTo(W, H, frac) {

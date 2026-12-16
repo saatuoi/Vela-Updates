@@ -10,6 +10,7 @@ A drawing and animation studio for Windows, with an iPad companion.
 - Sun, bulb, spot and flood lights; glossy, metal, glass and glowing materials; realistic ray-traced render
 - Professional filters, plus Lighting & gloss for photos and paintings
 - Paint layers, ink lines, smudge and blur on models; posing with joints; 3D layers you can reopen and update
+- 3D reference panel while drawing, turntable GIF/video, match drawing, Light & shadow for paintings
 - Layers, blend modes, animation timeline, GIF / video / PSD export
 - Vela Link: draw on your iPad with Apple Pencil while Vela runs on the PC
 

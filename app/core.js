@@ -114,6 +114,7 @@ V.composite = (frame, g, opt = {}) => {
     if (!l.visible) { i = j - 1; continue; }
     const clips = ls.slice(i + 1, j).filter(c => c.visible);
     const src = opt.noLive ? l.c : layerSrc(l);
+    if (!opt.noLive && V.liveShadow && V.liveShadow.below === l) { g.globalAlpha = V.liveShadow.op; g.globalCompositeOperation = 'source-over'; g.drawImage(V.liveShadow.c, 0, 0); }
     g.globalAlpha = l.opacity; g.globalCompositeOperation = l.blend;
     if (!clips.length) { g.drawImage(src, 0, 0); }
     else {

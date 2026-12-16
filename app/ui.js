@@ -669,6 +669,41 @@ const adjust = (k) => {
   apply();
 };
 
+/* ---------- light & shadow on a painting: shading on the layer and a cast shadow below it ---------- */
+const lightShadow = () => {
+  if (!V.canPaint()) return; const l = V.layer(), d = V.doc, snap = V.snap(l), w = l.c.width, h = l.c.height;
+  const v = { a: 45, e: 35, len: 60, soft: 8, op: 55, type: 1, shade: 60, gloss: 40, col: '#1d1426' };
+  const sh = mk(w, h); let tmr;
+  const apply = () => {
+    const g = cx(l.c); g.clearRect(0, 0, w, h); g.drawImage(snap, 0, 0);
+    const an = v.a * Math.PI / 180, dx = Math.cos(an), dy = Math.sin(an), cot = 1 / Math.tan(Math.max(5, v.e) * Math.PI / 180), dist = v.len / 100 * Math.min(w, h) * .12 * cot;
+    // shading and gloss on the layer itself, lit from the light's side
+    if (v.shade > 0 || v.gloss > 0) { const im = g.getImageData(0, 0, w, h); V.FILTERS.light.px(im, { x: 50 - dx * 90, y: 50 - dy * 90, z: 10 + v.e, i: 100 + v.shade * .6, amb: v.shade * .6, bump: 40, soft: 2, gl: v.gloss, sh: 30, h: 40, s: 10 }); g.putImageData(im, 0, 0); }
+    // cast shadow: the layer's outline pushed away from the light
+    const sg = cx(sh); sg.clearRect(0, 0, w, h); const sil = mk(w, h), lg = cx(sil); lg.drawImage(snap, 0, 0); lg.globalCompositeOperation = 'source-in'; lg.fillStyle = v.col; lg.fillRect(0, 0, w, h);
+    if (v.type) { const steps = Math.max(1, Math.min(60, Math.round(dist / 3))); for (let k = 1; k <= steps; k++) { sg.globalAlpha = 1; sg.drawImage(sil, dx * dist * k / steps, dy * dist * k / steps); } }
+    else sg.drawImage(sil, dx * dist, dy * dist);
+    if (v.soft > 0) { const t = mk(w, h); cx(t).drawImage(sh, 0, 0); sg.clearRect(0, 0, w, h); V.blurInto(sg, t, v.soft); }
+    if (V.sel.mask) { /* keep it simple: whole layer */ }
+    V.liveShadow = { below: l, c: sh, op: v.op / 100 }; V.req();
+  };
+  const later = () => { clearTimeout(tmr); tmr = setTimeout(apply, 120); };
+  const F = [['a', 'Shadow direction (light opposite)', 0, 360], ['e', 'Light height', 5, 85], ['len', 'Shadow length', 0, 300], ['soft', 'Shadow softness', 0, 40], ['op', 'Shadow darkness', 0, 100], ['shade', 'Shading on the painting', 0, 100], ['gloss', 'Shine', 0, 150]];
+  V.modal(`<h2>Light & shadow</h2><p>Lights “${esc(l.name)}” and casts its shadow onto a new layer underneath.</p>${F.map(([k, lb, a, z]) => `<label class="field"><span>${lb}</span><input type="range" data-n="${k}" min="${a}" max="${z}" value="${v[k]}"><output>${v[k]}</output></label>`).join('')}
+    <label class="field"><span>Shadow style</span><select id="lsT"><option value="1" selected>Cast (attached to the shapes)</option><option value="0">Drop (floating)</option></select></label>
+    <label class="field"><span>Shadow color</span><input type="color" id="lsC" value="${v.col}"><span></span></label>
+    <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Apply</button></div>`, (m) => {
+    modal.dataset.lock = 1;
+    $$('[data-n]', m).forEach(i => i.oninput = () => { v[i.dataset.n] = +i.value; i.nextElementSibling.textContent = i.value; later(); });
+    $('#lsT', m).onchange = (e) => { v.type = +e.target.value; later(); }; $('#lsC', m).oninput = (e) => { v.col = e.target.value; later(); };
+    const end = () => { clearTimeout(tmr); V.liveShadow = null; delete modal.dataset.lock; V.closeModal(); };
+    $('[data-x]', m).onclick = () => { end(); const g = cx(l.c); g.clearRect(0, 0, w, h); g.drawImage(snap, 0, 0); V.changed(); };
+    $('[data-ok]', m).onclick = () => { clearTimeout(tmr); apply(); end(); V.commitPix(l, snap, null, 'light & shadow');
+      V.structOp('cast shadow', () => { const f = V.frame(), i = f.layers.indexOf(l), n = V.newLayer(l.name + ' shadow', sh); n.opacity = v.op / 100; f.layers.splice(i, 0, n); f.li = i + 1; }); V.changed(); };
+  });
+  apply();
+};
+
 /* ---------- text ---------- */
 V.on('textAt', (p) => V.modal(`<h2>Add text</h2><textarea id="tx" rows="3" placeholder="Type here"></textarea>
   <label class="field"><span>Font</span><select id="tf"><option value="Outfit">Outfit</option><option value="Georgia, serif">Georgia</option><option value="'Segoe UI', Arial, sans-serif">Segoe UI</option><option value="'Brush Script MT', cursive">Brush script</option><option value="Impact, sans-serif">Impact</option><option value="'Courier New', monospace">Courier</option><option value="'Comic Sans MS', cursive">Comic</option></select></label>
@@ -699,8 +734,8 @@ const MENUS = {
   file: [['New canvas…', newCanvasDlg, 'Ctrl+N'], ['Open image or project…', () => pickFiles('image/*,.vela,.zip', false, 'open'), 'Ctrl+O'], ['Import image as layer…', () => pickFiles('image/*', true)], '-', ['Save project (.vela.zip)', EXP.project, 'Ctrl+S'], '-', ['Export PNG', EXP.png, 'Ctrl+E'], ['Export PNG (transparent)', EXP.pngT], ['Export JPEG', EXP.jpg], ['Export PSD (layers, for Procreate/Photoshop)', EXP.psd], '-', ['Export animated GIF…', EXP.gif], ['Export video (MP4/WebM)', EXP.video], ['Export frames as PNGs (.zip)', EXP.frames], '-', ['Import 3D model (FBX, OBJ, GLB, DAE, BLEND, STL, PLY)…', () => pickFiles('.fbx,.obj,.mtl,.glb,.gltf,.bin,.dae,.blend,.stl,.ply,.zip,image/*', true, 'model')], ['Import Procreate brushes…', () => pickFiles('.brush,.brushset', true)], ['Import Procreate swatches…', () => pickFiles('.swatches')], ['Reference image…', refImage]],
   edit: [['Undo', V.undo, 'Ctrl+Z'], ['Redo', V.redo, 'Ctrl+Shift+Z'], '-', ['Cut', ACT.cut, 'Ctrl+X'], ['Copy', ACT.copy, 'Ctrl+C'], ['Paste', ACT.paste, 'Ctrl+V'], '-', ['Fill layer / selection with color', ACT.fillSel, 'Ctrl+Backspace'], ['Clear layer / selection', ACT.eraseSel, 'Delete'], ['Transform', ACT.xform, 'V'], '-', ['Flip layer horizontally', ACT.flipLayerH], ['Flip layer vertically', ACT.flipLayerV], ['Flip canvas horizontally', ACT.flipCanvasH], ['Flip canvas vertically', ACT.flipCanvasV]],
   select: [['Select all', V.selectAll, 'Ctrl+A'], ['Deselect', V.deselect, 'Ctrl+D'], ['Invert selection', V.invertSel, 'Ctrl+Shift+I'], ['Feather…', ACT.feather], '-', ['Copy & paste to new layer', ACT.copyPaste, 'Ctrl+J'], ['Cut to new layer', ACT.cutPaste, 'Ctrl+Shift+J'], '-', ['Lasso', () => V.setTool('lasso'), 'L'], ['Rectangle', () => V.setTool('rect'), 'M'], ['Ellipse', () => V.setTool('ellipse')], ['Magic wand', () => V.setTool('wand'), 'W']],
-  adjust: (() => { const out = [], groups = {}; for (const k of Object.keys(ADJ)) (groups[ADJ[k].g || 'Basic'] = groups[ADJ[k].g || 'Basic'] || []).push(k); Object.values(groups).forEach((ks, i) => { if (i) out.push('-'); ks.forEach(k => out.push([ADJ[k].t + '…', () => adjust(k)])); }); return out; })(),
-  view: [['3D shapes…', () => V.open3D(), '3'], '-', ['Fit canvas to screen', () => V.fit(), '0'], ['Actual pixels', () => { const r = V.stage.getBoundingClientRect(); V.zoomAt(r.width / 2, r.height / 2, 1 / V.view.zoom); }, '1'], ['Rotate view left', () => V.rotateView(-15), 'Q'], ['Rotate view right', () => V.rotateView(15), 'R'], ['Flip view (check proportions)', V.flipView, 'H'], '-', ['Guide: off', () => setGuide('off')], ['Guide: grid', () => setGuide('grid')], ['Guide: isometric', () => setGuide('iso')], ['Guide: 1-point perspective', () => setGuide('p1')], ['Guide: 2-point perspective', () => setGuide('p2')], ['Guide spacing…', () => guideDlg()], '-', ['Symmetry: off', () => setSym('off')], ['Symmetry: vertical', () => setSym('v')], ['Symmetry: horizontal', () => setSym('h')], ['Symmetry: quadrant', () => setSym('quad')], ['Symmetry: radial', () => setSym('radial')], ['Symmetry: kaleidoscope', () => setSym('kaleido')], '-', ['Reference image…', refImage]],
+  adjust: (() => { const out = [['Light & shadow scene…', () => lightShadow()], '-'], groups = {}; for (const k of Object.keys(ADJ)) (groups[ADJ[k].g || 'Basic'] = groups[ADJ[k].g || 'Basic'] || []).push(k); Object.values(groups).forEach((ks, i) => { if (i) out.push('-'); ks.forEach(k => out.push([ADJ[k].t + '…', () => adjust(k)])); }); return out; })(),
+  view: [['3D shapes…', () => V.open3D(), '3'], ['3D reference panel (while drawing)', () => V.toggle3DRef()], '-', ['Fit canvas to screen', () => V.fit(), '0'], ['Actual pixels', () => { const r = V.stage.getBoundingClientRect(); V.zoomAt(r.width / 2, r.height / 2, 1 / V.view.zoom); }, '1'], ['Rotate view left', () => V.rotateView(-15), 'Q'], ['Rotate view right', () => V.rotateView(15), 'R'], ['Flip view (check proportions)', V.flipView, 'H'], '-', ['Guide: off', () => setGuide('off')], ['Guide: grid', () => setGuide('grid')], ['Guide: isometric', () => setGuide('iso')], ['Guide: 1-point perspective', () => setGuide('p1')], ['Guide: 2-point perspective', () => setGuide('p2')], ['Guide spacing…', () => guideDlg()], '-', ['Symmetry: off', () => setSym('off')], ['Symmetry: vertical', () => setSym('v')], ['Symmetry: horizontal', () => setSym('h')], ['Symmetry: quadrant', () => setSym('quad')], ['Symmetry: radial', () => setSym('radial')], ['Symmetry: kaleidoscope', () => setSym('kaleido')], '-', ['Reference image…', refImage]],
   anim: [[() => V.animOn ? 'Hide timeline' : 'Show timeline (animation)', () => toggleAnim(), 'Ctrl+T'], ['Play / pause', () => { if (!V.animOn) toggleAnim(true); play(); }, 'Enter'], ['Add frame', () => { if (!V.animOn) toggleAnim(true); $('#addFr').click(); }, 'Ctrl+Shift+N'], ['Duplicate frame', () => { if (!V.animOn) toggleAnim(true); $('#tDup').click(); }], ['Previous frame', () => gotoFrame(V.doc.fi - 1), ','], ['Next frame', () => gotoFrame(V.doc.fi + 1), '.'], '-', ['Export animated GIF…', EXP.gif], ['Export video', EXP.video]],
 };
 const setGuide = (g) => { V.opts.guide = g; V.req(); };
@@ -732,7 +767,7 @@ const KEYS = { p: 'pen', b: 'brush', e: 'eraser', s: 'smudge', l: 'lasso', m: 'r
 window.addEventListener('keydown', (e) => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && e.key !== 'Escape') return;
   if (!modal.classList.contains('hide')) { if (e.key === 'Escape' && !modal.dataset.lock) V.closeModal(); return; }
-  if (document.getElementById('studio') || document.getElementById('v3d')) return;
+  if (document.getElementById('studio') || (document.getElementById('v3d') && !document.getElementById('v3d').classList.contains('mini'))) return;
   const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
   if (T().key && T().key(e.key, e)) { e.preventDefault(); return; }
   if (c) {
