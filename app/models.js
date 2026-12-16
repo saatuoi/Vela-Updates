@@ -3,7 +3,21 @@
 'use strict';
 {
 const { mk, cx, clamp } = V;
-V.MODEL_EXT = /\.(obj|stl|ply|glb|gltf|fbx|dae|blend)$/i;
+V.MODEL_EXT = /\.(obj|stl|ply|glb|gltf|fbx|dae|blend|vene)$/i;
+/* ---------- .vene (Vene app) files: a hidden copy of Vene's own engine rebuilds the scene and hands back the mesh and skeleton ---------- */
+let veneFrame = null, veneReady = null; const veneWait = new Map();
+V.vene = (msg, transfer) => {
+  if (!veneFrame) {
+    veneFrame = document.createElement('iframe'); veneFrame.src = 'vene/index.html?embed'; veneFrame.title = 'Vene engine'; veneFrame.setAttribute('aria-hidden', 'true');
+    veneFrame.style.cssText = 'position:fixed;left:-3000px;top:0;width:960px;height:640px;opacity:0;pointer-events:none;border:0';
+    veneReady = new Promise((ok, bad) => {
+      const t = setTimeout(() => bad(new Error('The Vene engine did not start')), 60000);
+      addEventListener('message', (e) => { if (!veneFrame || e.source !== veneFrame.contentWindow) return; const d = e.data; if (!d || !d.vene) return; if (d.vene === 'ready') { clearTimeout(t); ok(); } else if (d.vene === 'done' && veneWait.has(d.id)) { veneWait.get(d.id)(d); veneWait.delete(d.id); } });
+    });
+    document.body.appendChild(veneFrame);
+  }
+  return veneReady.then(() => new Promise(ok => { const id = Math.random().toString(36).slice(2); veneWait.set(id, ok); veneFrame.contentWindow.postMessage(Object.assign({}, msg, { id }), '*', transfer || []); }));
+};
 const base = (p) => String(p).replace(/\\/g, '/').split('/').pop().toLowerCase();
 const hexOf = (c) => '#' + c.slice(0, 3).map(v => clamp(Math.round(v * 255), 0, 255).toString(16).padStart(2, '0')).join('');
 
@@ -559,7 +573,7 @@ function unwrap(parts) {
   for (const c of charts) for (let k = 0; k < c.count; k++) { const i = (c.first + k) * 2; c.uv[i] = (c.uv[i] - c.u0 + c.x) / side; c.uv[i + 1] = (c.uv[i + 1] - c.v0 + c.y) / side; }
 }
 
-function finish(parts, texSize) {
+function finish(parts, texSize, fix) {
   parts = parts.filter(p => p.i.length && p.p.length);
   if (!parts.length) throw new Error('No triangles found in this file');
   let tris = 0; for (const p of parts) tris += p.i.length / 3;
@@ -569,7 +583,7 @@ function finish(parts, texSize) {
   // size: about 1.5 units tall at most, centred, standing on the floor
   let x0 = 1e30, y0 = 1e30, z0 = 1e30, x1 = -1e30, y1 = -1e30, z1 = -1e30;
   for (const p of parts) for (let k = 0; k < p.p.length; k += 3) { const x = p.p[k], y = p.p[k + 1], z = p.p[k + 2]; if (!isFinite(x + y + z)) continue; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
-  const sc = 1.5 / (Math.max(x1 - x0, y1 - y0, z1 - z0) || 1), cxm = (x0 + x1) / 2, czm = (z0 + z1) / 2;
+  const sc = fix ? fix.sc : 1.5 / (Math.max(x1 - x0, y1 - y0, z1 - z0) || 1), cxm = fix ? fix.c[0] : (x0 + x1) / 2, czm = fix ? fix.c[2] : (z0 + z1) / 2; if (fix) y0 = fix.c[1];
   // texture atlas: one cell per texture image, plus one empty cell for untextured parts (that's where paint goes)
   const groups = new Map(); const blank = { parts: [], img: null }, gen = { parts: [], img: null, unit: true };
   for (const p of parts) { if (p.img && p.t && !p.genUV) { if (!groups.has(p.img)) groups.set(p.img, { parts: [], img: p.img }); groups.get(p.img).parts.push(p); } else (p.genUV ? gen : blank).parts.push(p); }
@@ -617,7 +631,7 @@ function finish(parts, texSize) {
     ov += n; oi += p.i.length;
   }
   const missing = parts.filter(p => p.missing).map(p => p.missing);
-  return { geo: { pos, nrm, uv, col, idx }, atlas, tris, missing: [...new Set(missing)] };
+  return { geo: { pos, nrm, uv, col, idx }, atlas, tris, missing: [...new Set(missing)], norm: { c: [cxm, y0, czm], sc } };
 }
 
 /* ---------------- entry point ---------------- */
@@ -629,10 +643,10 @@ V.loadModels = async (fileList, texSize = 2048) => {
     else add(f.name, f);
   }
   const models = [...files.entries()].filter(([n]) => V.MODEL_EXT.test(n));
-  if (!models.length) throw new Error('No 3D model found. Vela reads .fbx, .obj, .glb, .gltf, .dae, .blend, .stl and .ply files.');
+  if (!models.length) throw new Error('No 3D model found. Vela reads .vene, .fbx, .obj, .glb, .gltf, .dae, .blend, .stl and .ply files.');
   const out = [];
   for (const [n, f] of models) {
-    const buf = await f.arrayBuffer(); let parts;
+    const buf = await f.arrayBuffer(); let parts, rig = null;
     if (/\.obj$/i.test(n)) parts = await parseOBJ(new TextDecoder().decode(buf), files);
     else if (/\.stl$/i.test(n)) parts = parseSTL(buf);
     else if (/\.ply$/i.test(n)) parts = parsePLY(buf);
@@ -640,8 +654,18 @@ V.loadModels = async (fileList, texSize = 2048) => {
     else if (/\.gltf$/i.test(n)) parts = await parseGLTF(buf, files, false);
     else if (/\.dae$/i.test(n)) parts = await parseDAE(new TextDecoder().decode(buf), files);
     else if (/\.blend$/i.test(n)) parts = await parseBLEND(buf);
+    else if (/\.vene$/i.test(n)) {
+      // every Vene object becomes its own Vela shape; one shared scale keeps their sizes and places
+      const vr = await V.vene({ vene: 'read', text: new TextDecoder().decode(buf) }); if (vr.error) throw new Error('Could not read this Vene file: ' + vr.error);
+      if (!vr.items.length) throw new Error('This Vene file has no shapes in it (lights, cameras and effects stay in Vene).');
+      const all = []; for (const it of vr.items) { it.parts = await parseGLTF(it.glb, files, true); all.push(...it.parts); }
+      let b = [1e30, 1e30, 1e30, -1e30, -1e30, -1e30]; for (const p of all) for (let k = 0; k < p.p.length; k += 3) for (let a = 0; a < 3; a++) { const v = p.p[k + a]; if (isFinite(v)) { b[a] = Math.min(b[a], v); b[a + 3] = Math.max(b[a + 3], v); } }
+      const fix = { sc: 1.5 / (Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) || 1), c: [(b[0] + b[3]) / 2, b[1], (b[2] + b[5]) / 2] };
+      for (const it of vr.items) { const r = finish(it.parts, texSize, fix); r.name = it.name; if (it.rig) r.rig = it.rig; r.keepPlace = true; out.push(r); }
+      continue;
+    }
     else parts = await parseFBX(buf, files);
-    const r = finish(parts, texSize); r.name = n.replace(/\.[^.]+$/, ''); if (parts.warn) r.warn = parts.warn; out.push(r);
+    const r = finish(parts, texSize); r.name = n.replace(/\.[^.]+$/, ''); if (parts.warn) r.warn = parts.warn; if (rig) r.rig = rig; out.push(r);
   }
   return out;
 };

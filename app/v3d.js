@@ -694,7 +694,7 @@ V.open3D = (opts = {}) => {
   $$('[data-m]', root).forEach(b => b.onclick = () => setMode(b.dataset.m));
   $$('[data-light]', root).forEach(b => b.onclick = () => addLight(b.dataset.light));
   $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : {}); if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
-  $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.fbx,.obj,.mtl,.glb,.gltf,.bin,.dae,.blend,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
+  $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.vene,.fbx,.obj,.mtl,.glb,.gltf,.bin,.dae,.blend,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
   root.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
   root.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const fs = [...(e.dataTransfer?.files || [])]; if (fs.length) importFiles(fs); });
   $('[data-h=mini]', root).onclick = () => setMini(true);
@@ -734,15 +734,41 @@ async function importFiles(fs) {
     const res = await V.loadModels(fs, S3.texSize);
     for (const r of res) {
       const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      let off = [0, 0, 0]; if (r.keepPlace) { const P = r.geo.pos; let b = [1e30, 1e30, 1e30, -1e30, -1e30, -1e30]; for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) { b[a] = Math.min(b[a], P[i + a]); b[a + 3] = Math.max(b[a + 3], P[i + a]); } off = [(b[0] + b[3]) / 2, b[1], (b[2] + b[5]) / 2]; for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) P[i + a] -= off[a]; }
       S3.models.set(id, { geo: r.geo, atlas: r.atlas, name: r.name });
-      let o; change(() => { o = addObj('model', { model: id }, { name: r.name.slice(0, 40) || 'Model', color: '#ffffff' }); o.pos[1] = 0; o.players = []; if (r.atlas) { o.tex = mk(S3.texSize, S3.texSize); cx(o.tex).drawImage(r.atlas, 0, 0); } });
+      let o; change(() => { o = addObj('model', { model: id }, { name: r.name.slice(0, 40) || 'Model', color: '#ffffff' }); o.pos = off.slice(); o.players = []; if (r.atlas) { o.tex = mk(S3.texSize, S3.texSize); cx(o.tex).drawImage(r.atlas, 0, 0); } });
+      if (r.rig && r.norm) veneRigIn(o, r, off);
       S3.cam.tgt = [o.pos[0], .6, o.pos[2]];
       V.hud(`Imported ${r.name} (${r.tris.toLocaleString()} triangles)`);
       if (r.warn) V.modal(`<h2>Imported ${esc(r.name)}</h2><p>${esc(r.warn)}</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal);
       if (r.missing.length) V.modal(`<h2>Some textures are missing</h2><p>${esc(r.name)} uses ${r.missing.map(esc).join(', ')}. Import again and select those image files together with the model (or put everything in a .zip).</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal);
     }
-  } catch (e) { console.error(e); V.modal(`<h2>Couldn't import that model</h2><p>${esc(e.message || e)}</p><p style="font-size:13px">Vela reads .fbx, .obj (with .mtl), .glb, .gltf, .dae, .blend, .stl and .ply. For other formats, export from your 3D app as FBX or GLB.</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal); }
+  } catch (e) { console.error(e); V.modal(`<h2>Couldn't import that model</h2><p>${esc(e.message || e)}</p><p style="font-size:13px">Vela reads .vene, .fbx, .obj (with .mtl), .glb, .gltf, .dae, .blend, .stl and .ply. For other formats, export from your 3D app as FBX or GLB.</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal); }
   tip.textContent = TIPS[S3.mode]; req();
+}
+/* a skeleton read from a .vene file: Vene turns each bone around its own joint; in Vela a bone turns around its parent joint */
+function veneRigIn(o, r, off = [0, 0, 0]) {
+  const R0 = r.rig, { c, sc } = r.norm;
+  const j = R0.p.map((p, k) => ({ p: [(p[0] - c[0]) * sc - off[0], (p[1] - c[1]) * sc - off[1], (p[2] - c[2]) * sc - off[2]], par: R0.par[k] }));
+  const acc = (k) => k < 0 || R0.par[k] < 0 ? [0, 0, 0, 1] : R0.A[R0.par[k]];
+  const q = j.map((jj, k) => jj.par < 0 ? [0, 0, 0, 1] : (() => { const a = Q.mul(Q.inv(acc(jj.par)), acc(k)), l = Math.hypot(...a) || 1; return a.map(v => v / l); })());
+  o.rig = { j, q, names: R0.names.slice(), mx: (j[0] && j[0].p[0]) || 0 };
+  const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } rigBind(o);
+  // use Vene's own skin weights where a point matches one of Vene's (Vela's guess stays for the rest)
+  if (M && M._rig && R0.wp && R0.wp.length) {
+    const key = (x, y, z) => Math.round(x * 2000) + ',' + Math.round(y * 2000) + ',' + Math.round(z * 2000), look = new Map(), wp = R0.wp;
+    for (let v = 0; v < wp.length / 3; v++) look.set(key((wp[v * 3] - c[0]) * sc - off[0], (wp[v * 3 + 1] - c[1]) * sc - off[1], (wp[v * 3 + 2] - c[2]) * sc - off[2]), v);
+    const J = o.rig.j, velaBone = J.map((jj, b) => { const ch = J.findIndex(x => x.par === b); return ch >= 0 ? ch : jj.par >= 0 ? b : -1; });
+    const P = M.rest, { wi, ww } = M._rig; let hit = 0;
+    for (let v = 0; v < P.length / 3; v++) {
+      const u = look.get(key(P[v * 3], P[v * 3 + 1], P[v * 3 + 2])); if (u === undefined) continue;
+      const L = []; for (let s2 = 0; s2 < 2; s2++) { const b = R0.wj[u * 2 + s2], w = R0.ww[u * 2 + s2]; if (b < 0 || !w) continue; const k = velaBone[b]; if (k < 0) continue; const e = L.find(x => x[0] === k); if (e) e[1] += w; else L.push([k, w]); }
+      if (!L.length) continue; const t = L.reduce((a2, x) => a2 + x[1], 0); hit++;
+      wi[v * 2] = L[0][0]; ww[v * 2] = L[0][1] / t; wi[v * 2 + 1] = L[1] ? L[1][0] : -1; ww[v * 2 + 1] = L[1] ? L[1][1] / t : 0;
+    }
+    o._veneWeights = hit;
+  }
+  applyPose(o);
 }
 V.import3D = (fs) => { V.open3D({ empty: true }); importFiles(fs); };
 function addFrom(a) {
@@ -921,7 +947,7 @@ const ACTS = {
   rigAdd: () => { S3.rigAdd = !S3.rigAdd; if (S3.rigAdd) S3.rigMove = false; const o = selObj(); if (S3.rigAdd && o && posed(o)) { change(() => { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); }); applyPose(o); } panel(); req(); },
   rigReset: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); }); applyPose(o); },
   rigDel: () => { const o = selObj(); if (!o || !o.rig || S3.rigSel < 0) return; const kill = new Set([S3.rigSel]); if (S3.rigMirror) { const m = rigMate(o, S3.rigSel); if (m >= 0) kill.add(m); } let grew = true; while (grew) { grew = false; o.rig.j.forEach((j, k) => { if (!kill.has(k) && kill.has(j.par)) { kill.add(k); grew = true; } }); }
-    change(() => { const map = []; let n = 0; o.rig.j.forEach((j, k) => { map[k] = kill.has(k) ? -1 : n++; }); o.rig = Object.assign({}, o.rig, { j: o.rig.j.filter((_, k) => !kill.has(k)).map(j => ({ p: j.p, par: j.par >= 0 ? map[j.par] : -1 })), q: o.rig.j.filter((_, k) => !kill.has(k)).map(() => [0, 0, 0, 1]), bc: o.rig.bc ? o.rig.bc.filter((_, k) => !kill.has(k)) : null }); S3.rigSel = -1; }); const M = S3.models.get(o.params.model); if (M) M._rig = null; applyPose(o); },
+    change(() => { const map = []; let n = 0; o.rig.j.forEach((j, k) => { map[k] = kill.has(k) ? -1 : n++; }); o.rig = Object.assign({}, o.rig, { j: o.rig.j.filter((_, k) => !kill.has(k)).map(j => ({ p: j.p, par: j.par >= 0 ? map[j.par] : -1 })), q: o.rig.j.filter((_, k) => !kill.has(k)).map(() => [0, 0, 0, 1]), bc: o.rig.bc ? o.rig.bc.filter((_, k) => !kill.has(k)) : null, names: o.rig.names ? o.rig.names.filter((_, k) => !kill.has(k)) : null }); S3.rigSel = -1; }); const M = S3.models.get(o.params.model); if (M) M._rig = null; applyPose(o); },
   rigClear: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); }); applyPose(o); change(() => { delete o.rig; }); const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } S3.rigSel = -1; panel(); },
   lightToggle: () => { const o = selObj(); if (o && o.kind === 'light') change(() => { o.params = Object.assign({}, o.params, { on: !o.params.on }); }); },
   render: () => V.render3DDialog && V.render3DDialog(),
@@ -1296,7 +1322,8 @@ function autoRig(kind) {
     const ax = W >= H && W >= D ? 0 : H >= D ? 1 : 2, n = 7;
     for (let k = 0; k < n; k++) { const t = (k + .5) / n, p = [cxm, (b[1] + b[4]) / 2, czm]; p[ax] = b[ax] + (b[ax + 3] - b[ax]) * t; if (ax !== 2) { const z = midZ(p[0], p[1]); if (z !== null) p[2] = z; } add(p, k - 1); }
   }
-  begin(); o.rig = { j, q: j.map(() => [0, 0, 0, 1]), mx: cxm, col: o.rig && o.rig.col }; M.rest = null; M._rig = null; rigBind(o); commit();
+  let names = null; if (kind === 'person') { const rs = j[5].p[0] < cxm ? ['R', 'L'] : ['L', 'R'], side = (sx) => ['upperArm', 'foreArm', 'hand', 'thigh', 'shin', 'foot'].map(b => b + '.' + sx); names = ['hips', 'spine', 'chest', 'neck', 'head', ...side(rs[0]), ...side(rs[1])]; }
+  begin(); o.rig = { j, q: j.map(() => [0, 0, 0, 1]), mx: cxm, col: o.rig && o.rig.col, names }; M.rest = null; M._rig = null; rigBind(o); commit();
   S3.rigAdd = false; S3.rigMove = false; S3.rigSel = -1; panel(); req();
   V.hud(kind === 'person' ? 'Skeleton fitted: drag a white joint to pose · use Move joints to adjust any that sit wrong' : 'Chain fitted: drag a joint to bend it');
 }
@@ -1875,15 +1902,83 @@ function exportSTL(list) {
   }
   return new Blob([dv.buffer], { type: 'model/stl' });
 }
+/* ---------- .vene export (for the Vene app): shapes, colors, paint and skeletons ---------- */
+const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const venc = (a) => ({ _t: a instanceof Uint32Array ? 'u32' : a instanceof Uint16Array ? 'u16' : a instanceof Int32Array ? 'i32' : 'f32', b: b64(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)) });
+const PERSON_PAR = '-1,0,1,2,3,2,5,6,0,8,9,2,11,12,0,14,15';
+const VENE_CHILD = { hips: 'spine', spine: 'chest', chest: 'neck', neck: 'head', 'upperArm.L': 'foreArm.L', 'foreArm.L': 'hand.L', 'upperArm.R': 'foreArm.R', 'foreArm.R': 'hand.R', 'thigh.L': 'shin.L', 'shin.L': 'foot.L', 'thigh.R': 'shin.R', 'shin.R': 'foot.R' };
+const VENE_LIMB = (n) => /^(upperArm|foreArm|hand|thigh|shin|foot)\.[LR]$/.test(n);
+const hexOf = (c) => '#' + c.map(v => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0')).join('');
+function veneMat(o, e) {
+  const m = matOf(o), rec = { color: e.C ? '#ffffff' : hexOf(e.color), rough: clamp(1 - m.gloss, .02, 1), metal: m.metal || 0, emissive: hexOf(e.color), emiI: m.glow ? m.glow : 0, opacity: m.glass ? .35 : 1, wire: false, flat: false, preset: m.metal ? 'Metal' : 'Plastic' };
+  if (e.tex) rec.map = e.tex.toDataURL('image/png');
+  return rec;
+}
+function veneColors(e) { if (!e.C) return null; const out = new Float32Array(e.C.length); for (let i = 0; i < out.length; i += 3) for (let k = 0; k < 3; k++) out[i + k] = s2l(clamp(e.C[i + k] * e.color[k], 0, 1)); return out; }
+const flipV = (T) => { const t = new Float32Array(T.length); for (let i = 0; i < T.length; i += 2) { t[i] = T[i]; t[i + 1] = 1 - T[i + 1]; } return t; };
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'v' + Date.now().toString(36) + Math.random().toString(36).slice(2)).toUpperCase();
+function veneSkin(o, e) {
+  const M = S3.models.get(o.params.model); if (!M.rest || !M._rig) rigBind(o);
+  const J = o.rig.j, n = J.length, m = modelOf(o), rest = M.rest || M.geo.pos, nv = rest.length / 3;
+  // the shape in its unposed form, placed in the world
+  const P = new Float32Array(nv * 3); for (let v = 0; v < nv; v++) P.set(M4.pt(m, [rest[v * 3], rest[v * 3 + 1], rest[v * 3 + 2]]).slice(0, 3), v * 3);
+  // joint names: Vene's own for a person skeleton, so its poses work on it
+  let names = o.rig.names && o.rig.names.length === n ? o.rig.names.slice() : null;
+  if (!names && J.map(x => x.par).join(',') === PERSON_PAR) { const mid = rigMid(o), rs = J[5].p[0] < mid ? ['R', 'L'] : ['L', 'R'], side = (sx) => ['upperArm', 'foreArm', 'hand', 'thigh', 'shin', 'foot'].map(b => b + '.' + sx); names = ['hips', 'spine', 'chest', 'neck', 'head', ...side(rs[0]), ...side(rs[1])]; }
+  if (!names) names = J.map((x, k) => 'bone' + k);
+  const root = J.findIndex(x => x.par < 0); if (root >= 0 && !names.includes('hips')) names[root] = 'hips';
+  const G = {}; J.forEach((x, k) => G[names[k]] = M4.pt(m, x.p).slice(0, 3));
+  let lo = 1e9, hi = -1e9; for (let v = 1; v < P.length; v += 3) { lo = Math.min(lo, P[v]); hi = Math.max(hi, P[v]); } G._H = Math.max(.1, hi - lo);
+  // each bone's resting direction, worked out the way Vene does
+  const wq = names.map((nm, k) => { if (!VENE_LIMB(nm)) return [0, 0, 0, 1]; const src = nm.startsWith('hand') ? 'foreArm' + nm.slice(4) : nm.startsWith('foot') ? 'shin' + nm.slice(4) : nm, ch = VENE_CHILD[src]; if (!G[ch] || !G[src]) return [0, 0, 0, 1]; return Q.between([0, -1, 0], sub(G[ch], G[src])); });
+  const bones = J.map((x, k) => { if (x.par < 0) return { n: names[k], p: null, pos: G[names[k]].slice(), q: [0, 0, 0, 1] }; const ip = Q.inv(wq[x.par]); return { n: names[k], p: names[x.par], pos: Q.rot(ip, sub(G[names[k]], G[names[x.par]])), q: Q.mul(ip, wq[k]) }; });
+  // the pose: Vela turns segment (parent -> k) by acc[k]; Vene turns the bone sitting at the parent joint
+  const mr = m.slice(0, 12), sx = Math.hypot(mr[0], mr[1], mr[2]) || 1, sy = Math.hypot(mr[4], mr[5], mr[6]) || 1, sz = Math.hypot(mr[8], mr[9], mr[10]) || 1;
+  const Ro = qFromMat([mr[0] / sx, mr[1] / sx, mr[2] / sx, mr[4] / sy, mr[5] / sy, mr[6] / sy, mr[8] / sz, mr[9] / sz, mr[10] / sz]);
+  const { acc } = rigPose(o), accW = acc.map(a => Q.mul(Q.mul(Ro, a), Q.inv(Ro)));
+  const kids = J.map((_, k) => J.map((y, i) => y.par === k ? i : -1).filter(i => i >= 0)), same = (a, b) => Math.abs(Q.mul(Q.inv(a), b)[3]) > .9999;
+  const A = new Array(n); J.forEach((x, k) => { const ks = kids[k]; if (x.par < 0) A[k] = ks.length && ks.every(i => same(accW[i], accW[ks[0]])) ? accW[ks[0]] : [0, 0, 0, 1]; else A[k] = ks.length ? accW[ks[0]] : A[x.par]; });
+  const Wp = J.map((x, k) => Q.mul(A[k], wq[k])), pose = { hipsY: 1 };
+  J.forEach((x, k) => { const L = x.par < 0 ? Wp[k] : Q.mul(Q.inv(Wp[x.par]), Wp[k]), l = Math.hypot(...L) || 1; pose[names[k]] = L.map(v => v / l); });
+  // skin weights: Vela's bone k moves with the Vene bone at its parent joint
+  const { wi, ww } = M._rig, si = new Uint16Array(nv * 4), sw = new Float32Array(nv * 4);
+  for (let v = 0; v < nv; v++) { let any = 0; for (let s2 = 0; s2 < 2; s2++) { const b = wi[v * 2 + s2], w = ww[v * 2 + s2]; if (b < 0 || !w) continue; si[v * 4 + s2] = J[b].par; sw[v * 4 + s2] = w; any += w; } if (!any) { si[v * 4] = Math.max(0, root); sw[v * 4] = 1; } }
+  let I = M.geo.idx; if (det3(m) < 0) { I = Uint32Array.from(I); for (let j = 0; j < I.length; j += 3) { const t = I[j + 1]; I[j + 1] = I[j + 2]; I[j + 2] = t; } }
+  return { P, I, rig: { guide: G, bones }, si, sw, pose };
+}
+function qFromMat(r) { // column-major 3x3 -> quaternion
+  const [m00, m10, m20, m01, m11, m21, m02, m12, m22] = r, t = m00 + m11 + m22; let q;
+  if (t > 0) { const s2 = .5 / Math.sqrt(t + 1); q = [(m21 - m12) * s2, (m02 - m20) * s2, (m10 - m01) * s2, .25 / s2]; }
+  else if (m00 > m11 && m00 > m22) { const s2 = 2 * Math.sqrt(1 + m00 - m11 - m22); q = [.25 * s2, (m01 + m10) / s2, (m02 + m20) / s2, (m21 - m12) / s2]; }
+  else if (m11 > m22) { const s2 = 2 * Math.sqrt(1 + m11 - m00 - m22); q = [(m01 + m10) / s2, .25 * s2, (m12 + m21) / s2, (m02 - m20) / s2]; }
+  else { const s2 = 2 * Math.sqrt(1 + m22 - m00 - m11); q = [(m02 + m20) / s2, (m12 + m21) / s2, .25 * s2, (m10 - m01) / s2]; }
+  const l = Math.hypot(...q) || 1; return q.map(v => v / l);
+}
+function exportVENE(list) {
+  const items = list.map(e => {
+    const o = e.o, it = { id: uuid(), type: 'mesh', kind: 'custom', name: e.name, visible: true, t: [[0, 0, 0], [0, 0, 0, 1], [1, 1, 1]], mat: veneMat(o, e) };
+    const col = veneColors(e);
+    if (o.kind === 'model' && o.rig && o.rig.j.length > 1) {
+      const sk = veneSkin(o, e); it.geo = { pos: venc(sk.P), idx: venc(Uint32Array.from(sk.I)) };
+      it.rig = sk.rig; it.si = venc(sk.si); it.sw = venc(sk.sw); it.joints = sk.pose;
+    } else it.geo = { pos: venc(e.P), idx: venc(Uint32Array.from(e.I)) };
+    if (col) it.colors = venc(col);
+    if (e.tex) it.uv = venc(flipV(e.T));
+    return it;
+  });
+  const c = S3.cam, yaw = c.yaw * Math.PI / 180, pit = c.pitch * Math.PI / 180, cp = [c.tgt[0] + Math.sin(yaw) * Math.cos(pit) * c.dist, c.tgt[1] + Math.sin(pit) * c.dist, c.tgt[2] + Math.cos(yaw) * Math.cos(pit) * c.dist];
+  return new Blob([JSON.stringify({ app: 'Vene', version: 3, cam: { pos: cp, tgt: c.tgt.slice(), lens: 35 }, items, tracks: {}, env: {}, length: 120, fps: 24, ease: 'smooth', hold: 1 })], { type: 'application/json' });
+}
+V._exportVene = (scope = 'all') => exportVENE(exportList(scope)); // for tests
 function exportDialog() {
   const so = selObj();
   V.modal(`<h2>Export 3D</h2>
-    <div class="seg3" id="xfmt" style="display:flex;gap:6px;margin:10px 0"><button class="btn on" data-f="glb">GLB</button><button class="btn" data-f="obj">OBJ (.zip)</button><button class="btn" data-f="stl">STL</button></div>
+    <div class="seg3" id="xfmt" style="display:flex;gap:6px;margin:10px 0"><button class="btn on" data-f="glb">GLB</button><button class="btn" data-f="obj">OBJ (.zip)</button><button class="btn" data-f="stl">STL</button><button class="btn" data-f="vene">Vene</button></div>
     <p class="hint" id="xhint" style="font-size:13px;opacity:.8"></p>
     <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="radio" name="xs" value="all" ${so ? '' : 'checked'}> Everything in the scene</label>
     <label style="display:flex;gap:8px;align-items:center;margin:8px 0;${so ? '' : 'opacity:.4'}"><input type="radio" name="xs" value="sel" ${so ? 'checked' : 'disabled'}> Only ${so ? esc(so.name) : 'the selected shape'}</label>
     <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" data-go>Export</button></div>`, (m) => {
-    let fmt = 'glb'; const H = { glb: 'One file with shapes, colors and paint. Opens in Blender, Windows 3D Viewer, Procreate, web viewers and game engines.', obj: 'A .zip with the model (.obj), its materials (.mtl) and paint images (.png). Opens almost everywhere.', stl: 'For 3D printing: shape only, no colors. Saved in millimetres (1 grid square = 50 mm) with Z up.' };
+    let fmt = 'glb'; const H = { glb: 'One file with shapes, colors and paint. Opens in Blender, Windows 3D Viewer, Procreate, web viewers and game engines.', obj: 'A .zip with the model (.obj), its materials (.mtl) and paint images (.png). Opens almost everywhere.', stl: 'For 3D printing: shape only, no colors. Saved in millimetres (1 grid square = 50 mm) with Z up.', vene: 'For the Vene app: shapes, colors, paint and skeletons (with the current pose), ready to pose and animate in Vene.' };
     const hint = m.querySelector('#xhint'); hint.textContent = H.glb;
     m.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { fmt = b.dataset.f; m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('pri', x === b)); hint.textContent = H[fmt]; });
     m.querySelector('[data-f=glb]').classList.add('pri');
@@ -1894,7 +1989,7 @@ function exportDialog() {
       const base = (scope === 'sel' && so ? so.name : (V.doc.name || 'Vela scene')).replace(/[^\w\- ]+/g, '').trim() || 'Vela 3D';
       V.closeModal(); V.hud('Exporting…');
       try {
-        const blob = fmt === 'glb' ? await exportGLB(list) : fmt === 'obj' ? await exportOBJ(list, base.replace(/\s+/g, '_')) : exportSTL(list);
+        const blob = fmt === 'glb' ? await exportGLB(list) : fmt === 'obj' ? await exportOBJ(list, base.replace(/\s+/g, '_')) : fmt === 'vene' ? exportVENE(list) : exportSTL(list);
         await V.saveFile(`${base}.${fmt === 'obj' ? 'zip' : fmt}`, blob); V.hud('Exported');
       } catch (e) { console.error(e); V.hud('Export failed: ' + (e.message || e)); }
     };
