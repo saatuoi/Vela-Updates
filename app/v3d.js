@@ -617,7 +617,8 @@ const MODE_IC = {
 };
 const MODES = [['view', 'View'], ['move', 'Move'], ['turn', 'Turn'], ['size', 'Size'], ['sculpt', 'Sculpt'], ['pose', 'Pose'], ['paint', 'Paint'], ['erase', 'Erase'], ['build', 'Build']];
 const TIPS = {
-  pose: 'Turn on Add joints and tap the model to place joints inside it (each joins the selected one) · then drag a joint to bend that part',
+  pose_: '',
+  pose: 'Auto: Person fits a skeleton · drag a white joint to bend that part · select a joint and press R to turn it',
   sculpt: 'Drag on a shape to sculpt it · Shift = smooth · Alt = dig in · fingers orbit when Pencil-only is on',
   view: 'Drag to orbit · two fingers or right-drag to pan · pinch or scroll to zoom · tap a shape to select it, then drag its arrows to move it',
   move: 'Drag an arrow to move along X (left/right), Y (up/down) or Z (front/back) · hold Shift for fine steps · or drag the shape itself across the floor',
@@ -761,6 +762,8 @@ function onKey(e) {
   if (mod && k === 'z') { e.preventDefault(); e.stopPropagation(); e.shiftKey ? redoF() : undo(); return; }
   if (mod && k === 'y') { e.preventDefault(); e.stopPropagation(); redoF(); return; }
   if ((k === 'delete' || k === 'backspace') && !mod) { e.preventDefault(); e.stopPropagation(); if (S3.mode === 'build' && S3.bsel >= 0) delPoint(); else delObj(); return; }
+  if (S3.rrot) { if (k === 'escape') { e.preventDefault(); e.stopPropagation(); rrotEnd(false); return; } if (k === 'enter') { e.preventDefault(); e.stopPropagation(); rrotEnd(true); return; } if ('xyzt'.includes(k) && k.length === 1) { e.preventDefault(); e.stopPropagation(); const R2 = S3.rrot, nx = k === 't' ? 'twist' : k; R2.axis = R2.axis === nx ? 'view' : nx; turnBone(R2.o, R2.k, R2.q0, R2.axis, R2.ang); V.hud(R2.axis === 'view' ? 'Turning toward you' : R2.axis === 'twist' ? 'Twisting along the bone' : 'Turning around ' + R2.axis.toUpperCase()); return; } }
+  if (k === 'r' && !mod && S3.mode === 'pose') { e.preventDefault(); e.stopPropagation(); if (S3.rrot) rrotEnd(true); else rrotStart(); return; }
   if (k === 'escape') { e.preventDefault(); e.stopPropagation(); if (S3.mode === 'build' && S3.bsel >= 0) { S3.bsel = -1; req(); } else close3D(); return; }
   e.stopPropagation(); // keep Vela's own shortcuts out of the 3D view
 }
@@ -807,9 +810,13 @@ function panel() {
     const J = o && o.rig ? o.rig.j : [];
     h += `<h3>Pose</h3><p class="hint">${o && o.kind !== 'light' && o.kind !== 'group' ? (J.length ? `${J.length} joints on ${esc(o.name)}.` : `Give ${esc(o.name)} a skeleton:`) : 'Tap a model first.'}</p>
     <div class="row2"><button class="hb pri" data-a="rigPerson" style="background:var(--acc);color:#fff" title="Fits spine, head, arms and legs inside a standing figure">🧍 Auto: Person</button><button class="hb" data-a="rigChain" title="A bendy chain along the model, for tails, necks, snakes and tentacles">〰 Auto: Chain</button></div>
-    <div class="row2"><button class="hb" data-a="rigAdd" style="${S3.rigAdd ? 'background:var(--acc);color:#fff' : ''}">${S3.rigAdd ? '✓ Adding joints' : '＋ Add joints'}</button>${J.length ? `<button class="hb" data-a="rigMove" style="${S3.rigMove ? 'background:var(--acc);color:#fff' : ''}">${S3.rigMove ? '✓ Moving joints' : '✥ Move joints'}</button><button class="hb" data-a="rigReset">Reset pose</button>` : ''}</div>
+    <div class="row2"><button class="hb" data-a="rigAdd" style="${S3.rigAdd ? 'background:var(--acc);color:#fff' : ''}">${S3.rigAdd ? '✓ Adding joints' : '＋ Add joints'}</button>${J.length ? `<button class="hb" data-a="rigMove" style="${S3.rigMove ? 'background:var(--acc);color:#fff' : ''}">${S3.rigMove ? '✓ Moving joints' : '✥ Move joints'}</button><button class="hb" data-a="rigReset">Reset pose</button>` : ''}<button class="hb" data-a="rigMirror" title="Left and right sides move together" style="${S3.rigMirror ? 'background:var(--acc);color:#fff' : ''}">${S3.rigMirror ? '✓ Mirror X' : '⇋ Mirror X'}</button></div>
     <p class="hint">${S3.rigAdd ? 'Tap inside the model to add joints: each new joint joins the selected one.' : S3.rigMove ? 'Drag joints to where the model bends (elbows, knees, neck). Turn this off to pose.' : J.length ? 'Drag a white joint to bend that part. The green joint is the root and stays put.' : 'Automatic skeletons work best on a figure standing upright and facing you.'}</p>
-    ${J.length ? `<div class="row2">${S3.rigSel >= 0 ? '<button class="hb" data-a="rigDel">Delete joint</button>' : ''}<button class="hb" data-a="rigClear">Remove rig</button></div>` : ''}`;
+    ${J.length ? `<h3>Drag a joint to</h3>${seg3('poseTool', S3.poseTool || 'aim', [['aim', 'Point'], ['rotate', 'Rotate'], ['twist', 'Twist']])}
+    <p class="hint">Or select a joint and press <b>R</b>: move the mouse to turn it (X / Y / Z lock an axis, T twists), click to keep, Esc to cancel.</p>
+    <h3>Skeleton colors</h3><div class="row2" style="align-items:center"><input type="color" data-k="rigCol" value="${o.rig.col || '#f2c94c'}"><span class="hint" style="margin:0 10px 0 4px">All bones</span>${S3.rigSel >= 0 && J[S3.rigSel] && J[S3.rigSel].par >= 0 ? `<input type="color" data-k="boneCol" value="${(o.rig.bc && o.rig.bc[S3.rigSel]) || o.rig.col || '#f2c94c'}"><span class="hint" style="margin:0 0 0 4px">This bone</span>` : ''}</div>
+    ${o.rig.bc && o.rig.bc.some(Boolean) ? '<div class="row2"><button class="hb" data-a="boneColReset">Reset bone colors</button></div>' : ''}
+    <div class="row2">${S3.rigSel >= 0 ? '<button class="hb" data-a="rigDel">Delete joint</button>' : ''}<button class="hb" data-a="rigClear">Remove rig</button></div>` : ''}`;
   }
   if (m === 'sculpt') {
     const tris = o && o.kind !== 'group' ? (geoOf(o) || { idx: [] }).idx.length / 3 : 0;
@@ -858,7 +865,7 @@ function panel() {
   sd.innerHTML = h; sd.scrollTop = keepScroll;
   $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; const x = S3.objs.find(q => q.id === +b.dataset.o); if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { const r = rootOf(x); if (S3.multi.has(r.id)) S3.multi.delete(r.id); else S3.multi.add(r.id); S3.sel = r; panel(); req(); return; } S3.multi.clear(); S3.inGroup = x.parent ? rootOf(x).id : 0; S3.sel = x; S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
   $$('[data-vis]', sd).forEach(b => b.onclick = () => { const x = S3.objs.find(q => q.id === +b.dataset.vis); change(() => x.visible = !x.visible); });
-  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else if (n === 'ptool') S3.ptool = v; else if (n === 'matPreset') { const so = selObj(); if (so) change(() => { so.mat = Object.assign({}, MAT0, MATP[v]); }); return; } else L[n] = v; panel(); req(); });
+  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else if (n === 'poseTool') S3.poseTool = v; else if (n === 'ptool') S3.ptool = v; else if (n === 'matPreset') { const so = selObj(); if (so) change(() => { so.mat = Object.assign({}, MAT0, MATP[v]); }); return; } else L[n] = v; panel(); req(); });
   $$('[data-mir]', sd).forEach(b => b.onclick = () => { const k = +b.dataset.mir; SC.mirror[k] = !SC.mirror[k]; panel(); });
   $$('[data-pmir]', sd).forEach(b => b.onclick = () => { const k = +b.dataset.pmir; S3.pmirror = S3.pmirror || [false, false, false]; S3.pmirror[k] = !S3.pmirror[k]; panel(); });
   $$('[data-pl]', sd).forEach(b => b.onclick = (e) => { const so = selObj(); if (!so) return; if (e.target.dataset.plv != null) { const l = so.players[+e.target.dataset.plv]; l.vis = !l.vis; PL.comp(so); panel(); return; } so.pli = +b.dataset.pl; panel(); });
@@ -883,7 +890,7 @@ function panel() {
   $$('[data-k]', sd).forEach(i => {
     const k = i.dataset.k;
     if (i.type === 'checkbox') i.onchange = () => { if (k === 'snap') S3.snap = i.checked; else if (k === 'scInv') SC.invert = i.checked; else if (k === 'lshadow') { const so = selObj(); begin(); so.params = Object.assign({}, so.params, { shadow: i.checked }); commit(); } else L[k] = i.checked; panel(); req(); };
-    else i.oninput = () => { const so = selObj(); if (k === 'ocolor' && so) { begin(); so.color = i.value; } else if (k === 'pcolor') { if (V.setColor) V.setColor(i.value); else V.color = i.value; } else if (k === 'outCol') L.outCol = i.value; else if (k === 'sunColor') L.sunColor = i.value; else if (k === 'lcolor' && so) { begin(); so.params = Object.assign({}, so.params, { color: i.value }); } else if (k === 'laim' && so && i.value) { aimAt(so, i.value); commit(); panel(); } req(); };
+    else i.oninput = () => { const so = selObj(); if (k === 'ocolor' && so) { begin(); so.color = i.value; } else if (k === 'pcolor') { if (V.setColor) V.setColor(i.value); else V.color = i.value; } else if (k === 'outCol') L.outCol = i.value; else if (k === 'rigCol' && so && so.rig) { begin(); so.rig = Object.assign({}, so.rig, { col: i.value }); } else if (k === 'boneCol' && so && so.rig && S3.rigSel >= 0) { begin(); const bc = (so.rig.bc || []).slice(); bc[S3.rigSel] = i.value; if (S3.rigMirror) { const m = rigMate(so, S3.rigSel); if (m >= 0) bc[m] = i.value; } so.rig = Object.assign({}, so.rig, { bc }); } else if (k === 'sunColor') L.sunColor = i.value; else if (k === 'lcolor' && so) { begin(); so.params = Object.assign({}, so.params, { color: i.value }); } else if (k === 'laim' && so && i.value) { aimAt(so, i.value); commit(); panel(); } req(); };
     if (i.type === 'color') i.onchange = () => { commit(); panel(); };
   });
   $$('[data-a]', sd).forEach(b => b.onclick = () => ACTS[b.dataset.a]());
@@ -906,14 +913,16 @@ function addLight(type) {
 function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
 function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
+  boneColReset: () => { const o = selObj(); if (o && o.rig) change(() => { o.rig = Object.assign({}, o.rig, { bc: null }); }); },
   rigPerson: () => autoRig('person'), rigChain: () => autoRig('chain'),
+  rigMirror: () => { S3.rigMirror = !S3.rigMirror; V.hud(S3.rigMirror ? 'Mirror on: adding, moving, posing and coloring one side does the other side too' : 'Mirror off'); panel(); req(); },
   rigMove: () => { S3.rigMove = !S3.rigMove; if (S3.rigMove) S3.rigAdd = false; panel(); },
   inkRecolor: () => { const o = selObj(); if (o && o.inks && o.inks.length) change(() => { o.inks = o.inks.map(s2 => Object.assign({}, s2, { c: V.color })); o._inkVer = (o._inkVer || 0) + 1; }); },
-  rigAdd: () => { S3.rigAdd = !S3.rigAdd; if (S3.rigAdd) S3.rigMove = false; const o = selObj(); if (S3.rigAdd && o && posed(o)) { change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); } panel(); req(); },
-  rigReset: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); },
-  rigDel: () => { const o = selObj(); if (!o || !o.rig || S3.rigSel < 0) return; const kill = new Set([S3.rigSel]); let grew = true; while (grew) { grew = false; o.rig.j.forEach((j, k) => { if (!kill.has(k) && kill.has(j.par)) { kill.add(k); grew = true; } }); }
-    change(() => { const map = []; let n = 0; o.rig.j.forEach((j, k) => { map[k] = kill.has(k) ? -1 : n++; }); o.rig = { j: o.rig.j.filter((_, k) => !kill.has(k)).map(j => ({ p: j.p, par: j.par >= 0 ? map[j.par] : -1 })), q: o.rig.j.filter((_, k) => !kill.has(k)).map(() => [0, 0, 0, 1]) }; S3.rigSel = -1; }); const M = S3.models.get(o.params.model); if (M) M._rig = null; applyPose(o); },
-  rigClear: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); change(() => { delete o.rig; }); const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } S3.rigSel = -1; panel(); },
+  rigAdd: () => { S3.rigAdd = !S3.rigAdd; if (S3.rigAdd) S3.rigMove = false; const o = selObj(); if (S3.rigAdd && o && posed(o)) { change(() => { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); }); applyPose(o); } panel(); req(); },
+  rigReset: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); }); applyPose(o); },
+  rigDel: () => { const o = selObj(); if (!o || !o.rig || S3.rigSel < 0) return; const kill = new Set([S3.rigSel]); if (S3.rigMirror) { const m = rigMate(o, S3.rigSel); if (m >= 0) kill.add(m); } let grew = true; while (grew) { grew = false; o.rig.j.forEach((j, k) => { if (!kill.has(k) && kill.has(j.par)) { kill.add(k); grew = true; } }); }
+    change(() => { const map = []; let n = 0; o.rig.j.forEach((j, k) => { map[k] = kill.has(k) ? -1 : n++; }); o.rig = Object.assign({}, o.rig, { j: o.rig.j.filter((_, k) => !kill.has(k)).map(j => ({ p: j.p, par: j.par >= 0 ? map[j.par] : -1 })), q: o.rig.j.filter((_, k) => !kill.has(k)).map(() => [0, 0, 0, 1]), bc: o.rig.bc ? o.rig.bc.filter((_, k) => !kill.has(k)) : null }); S3.rigSel = -1; }); const M = S3.models.get(o.params.model); if (M) M._rig = null; applyPose(o); },
+  rigClear: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); }); applyPose(o); change(() => { delete o.rig; }); const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } S3.rigSel = -1; panel(); },
   lightToggle: () => { const o = selObj(); if (o && o.kind === 'light') change(() => { o.params = Object.assign({}, o.params, { on: !o.params.on }); }); },
   render: () => V.render3DDialog && V.render3DDialog(),
   addDetail, group: groupSel, ungroup, merge: mergeSel, exportDlg: exportDialog,
@@ -1182,7 +1191,7 @@ const Q = {
   rot: (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; },
   between: (a, b) => { a = unit(a); b = unit(b); const c = crs(a, b), d = dot(a, b); if (d < -.9999) { const ax = unit(crs(Math.abs(a[0]) > .9 ? [0, 1, 0] : [1, 0, 0], a)); return [ax[0], ax[1], ax[2], 0]; } const q = [c[0], c[1], c[2], 1 + d], l = Math.hypot(...q); return q.map(v => v / l); },
 };
-S3.rigAdd = false; S3.rigSel = -1;
+S3.rigAdd = false; S3.rigSel = -1; S3.rigMirror = false;
 /* world-free maths in the model's own space: each joint's rotation turns its bone (and everything after it) around the parent joint */
 function rigPose(o) {
   const J = o.rig.j, q = o.rig.q, n = J.length, acc = new Array(n), pos = new Array(n);
@@ -1229,8 +1238,9 @@ function rigScreen(o) { const m = modelOf(o), { pos } = rigPose(o); return pos.m
 function drawRig(g) {
   const o = selObj(); if (S3.mode !== 'pose' || !o || !o.rig || !o.rig.j.length) return; const pts = rigScreen(o), J = o.rig.j, dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width);
   g.lineCap = 'round';
-  J.forEach((j, k) => { if (j.par < 0) return; const a = pts[j.par], b = pts[k]; g.strokeStyle = '#000a'; g.lineWidth = 7 * dpr; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.strokeStyle = '#f2c94c'; g.lineWidth = 4 * dpr; g.stroke(); });
-  pts.forEach((q, k) => { g.beginPath(); g.arc(q.x, q.y, (k === S3.rigSel ? 9 : 7) * dpr, 0, 6.283); g.fillStyle = k === S3.rigSel ? '#d12f86' : J[k].par < 0 ? '#59d98e' : '#fff'; g.fill(); g.lineWidth = 2 * dpr; g.strokeStyle = '#1b1220'; g.stroke(); });
+  J.forEach((j, k) => { if (j.par < 0) return; const a = pts[j.par], b = pts[k], sel = k === S3.rigSel; g.strokeStyle = '#000a'; g.lineWidth = (sel ? 10 : 7) * dpr; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.strokeStyle = (o.rig.bc && o.rig.bc[k]) || o.rig.col || '#f2c94c'; g.lineWidth = (sel ? 6 : 4) * dpr; g.stroke(); });
+  const mate = S3.rigMirror && S3.rigSel >= 0 ? rigMate(o, S3.rigSel) : -1;
+  pts.forEach((q, k) => { g.beginPath(); g.arc(q.x, q.y, (k === S3.rigSel ? 9 : 7) * dpr, 0, 6.283); g.fillStyle = k === S3.rigSel ? '#d12f86' : k === mate ? '#f29bc8' : J[k].par < 0 ? '#59d98e' : '#fff'; g.fill(); g.lineWidth = 2 * dpr; g.strokeStyle = '#1b1220'; g.stroke(); });
 }
 function rigJointAt(o, p) { const pts = rigScreen(o), dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width); let best = -1, bd = 26 * dpr; pts.forEach((q, k) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = k; } }); return best; }
 /* a point in the middle of the model's thickness under the pointer */
@@ -1242,25 +1252,31 @@ function insidePoint(o, p) {
 function rigDown(p, e) {
   let o = selObj();
   const hit = pickAt([[p.x, p.y]])[0];
-  if (o && o.rig && !S3.rigAdd) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); if (S3.rigMove) { if (posed(o)) { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; applyPose(o); } begin(); return { kind: 'rigmove', o, k }; } if (o.rig.j[k].par >= 0) { begin(); return { kind: 'pose', o, k }; } return null; } }
+  if (o && o.rig && !S3.rigAdd) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); if (S3.rigMove) { if (posed(o)) { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); applyPose(o); } begin(); return { kind: 'rigmove', o, k, mate: S3.rigMirror ? rigMate(o, k) : -1, mid: S3.rigMirror && rigMate(o, k) < 0 && Math.abs(o.rig.j[k].p[0] - rigMid(o)) < rigSize(o) * .04 }; } if (o.rig.j[k].par >= 0) { begin(); const tl = S3.poseTool || 'aim'; if (tl !== 'aim') return { kind: 'rotbone', o, k, q0: o.rig.q.map(q => q.slice()), axis: tl === 'twist' ? 'twist' : 'view', c: headScreen(o, k), a0: null }; return { kind: 'pose', o, k }; } return null; } }
   if (!hit || hit.obj.kind === 'light' || hit.obj.kind === 'group') return null;
   if (hit.obj !== o) { S3.sel = o = hit.obj; S3.rigSel = -1; panel(); }
   if (!S3.rigAdd) { if (!o.rig) V.hud('Choose Auto: Person or Auto: Chain, or turn on Add joints and tap inside the model'); return null; }
   if (o.kind !== 'model' || (o.kind === 'model' && !S3.models.get(o.params.model))) { if (!makeSculptable(o)) return null; }
   if (o.rig) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); req(); return null; } }
   begin();
-  if (!o.rig) o.rig = { j: [], q: [] }; else o.rig = { j: o.rig.j.slice(), q: o.rig.q.map(() => [0, 0, 0, 1]) };
+  if (!o.rig) o.rig = { j: [], q: [] }; else o.rig = Object.assign({}, o.rig, { j: o.rig.j.slice(), q: o.rig.q.map(() => [0, 0, 0, 1]) });
   if (posed(o) || o.rig.q.length) applyPose(o);
   const M = S3.models.get(o.params.model); if (M) { M.rest = null; M._rig = null; } // rebind from the current shape
   const pt = insidePoint(o, p); if (!pt) { pendingBefore = null; return null; }
-  o.rig.j.push({ p: pt, par: S3.rigSel >= 0 && S3.rigSel < o.rig.j.length ? S3.rigSel : -1 }); o.rig.q.push([0, 0, 0, 1]); S3.rigSel = o.rig.j.length - 1;
+  const par = S3.rigSel >= 0 && S3.rigSel < o.rig.j.length ? S3.rigSel : -1;
+  if (S3.rigMirror && typeof o.rig.mx !== 'number') o.rig.mx = rigMid(o);
+  const tolM = o.rig.j.length ? rigSize(o) * .04 : 1e-9, onMid = S3.rigMirror && Math.abs(pt[0] - rigMid(o)) < Math.max(tolM, 1e-3) * 1;
+  if (onMid) pt[0] = rigMid(o);
+  const mpar = S3.rigMirror && !onMid ? (par >= 0 ? (rigMate(o, par) >= 0 ? rigMate(o, par) : par) : -1) : null;
+  o.rig.j.push({ p: pt, par }); o.rig.q.push([0, 0, 0, 1]); S3.rigSel = o.rig.j.length - 1;
+  if (mpar !== null) { o.rig.j.push({ p: mirP(o, pt), par: mpar }); o.rig.q.push([0, 0, 0, 1]); }
   rigBind(o); commit(); panel(); req(); return null;
 }
 function autoRig(kind) {
   let o = selObj(); if (!o || o.kind === 'light' || o.kind === 'group') { V.hud('Tap a model first, then choose an automatic skeleton'); return; }
   if (o.kind !== 'model') { if (!makeSculptable(o)) return; }
   let M = S3.models.get(o.params.model);
-  if (o.rig) { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; applyPose(o); }
+  if (o.rig) { o.rig = Object.assign({}, o.rig, { q: o.rig.q.map(() => [0, 0, 0, 1]) }); applyPose(o); }
   const P = M.rest || M.geo.pos; let b = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]; for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], P[i + k]); b[k + 3] = Math.max(b[k + 3], P[i + k]); }
   M._sc = null; o._ray = null; const sc = rayData(o), cxm = (b[0] + b[3]) / 2, czm = (b[2] + b[5]) / 2, W = b[3] - b[0], H = b[4] - b[1], D = b[5] - b[2];
   /* the middle of the model's thickness at (x, y), looking straight through it front to back */
@@ -1280,14 +1296,50 @@ function autoRig(kind) {
     const ax = W >= H && W >= D ? 0 : H >= D ? 1 : 2, n = 7;
     for (let k = 0; k < n; k++) { const t = (k + .5) / n, p = [cxm, (b[1] + b[4]) / 2, czm]; p[ax] = b[ax] + (b[ax + 3] - b[ax]) * t; if (ax !== 2) { const z = midZ(p[0], p[1]); if (z !== null) p[2] = z; } add(p, k - 1); }
   }
-  begin(); o.rig = { j, q: j.map(() => [0, 0, 0, 1]) }; M.rest = null; M._rig = null; rigBind(o); commit();
+  begin(); o.rig = { j, q: j.map(() => [0, 0, 0, 1]), mx: cxm, col: o.rig && o.rig.col }; M.rest = null; M._rig = null; rigBind(o); commit();
   S3.rigAdd = false; S3.rigMove = false; S3.rigSel = -1; panel(); req();
   V.hud(kind === 'person' ? 'Skeleton fitted: drag a white joint to pose · use Move joints to adjust any that sit wrong' : 'Chain fitted: drag a joint to bend it');
 }
 function rigMoveDrag(a, p) {
   const o = a.o, k = a.k, m = modelOf(o), inv = M4.inv(m), C = M4.pt(m, o.rig.j[k].p), r = ray(p.x, p.y), vd = unit(sub(C.slice(0, 3), eye())), den = dot(r.d, vd); if (Math.abs(den) < 1e-6) return;
-  const t = dot(sub(C.slice(0, 3), r.o), vd) / den; o.rig.j = o.rig.j.slice(); o.rig.j[k] = { p: M4.pt(inv, [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t]).slice(0, 3), par: o.rig.j[k].par }; req();
+  const t = dot(sub(C.slice(0, 3), r.o), vd) / den; o.rig.j = o.rig.j.slice(); const np = M4.pt(inv, [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t]).slice(0, 3);
+  if (a.mid) np[0] = rigMid(o); // a middle joint stays on the middle line
+  o.rig.j[k] = { p: np, par: o.rig.j[k].par }; if (a.mate >= 0) o.rig.j[a.mate] = { p: mirP(o, np), par: o.rig.j[a.mate].par }; req();
 }
+/* ---------- mirror mode: left and right sides of a skeleton move together ---------- */
+function rigMid(o) { // the mirror plane (x = mid) in the model's own space
+  if (o.rig && typeof o.rig.mx === 'number') return o.rig.mx;
+  const M = S3.models.get(o.params.model); if (!M) return 0; const P = M.rest || M.geo.pos; let lo = 1e9, hi = -1e9; for (let i = 0; i < P.length; i += 3) { lo = Math.min(lo, P[i]); hi = Math.max(hi, P[i]); } return (lo + hi) / 2;
+}
+function rigSize(o) { const J = o.rig.j; let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; J.forEach(j => { for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], j.p[i]); hi[i] = Math.max(hi[i], j.p[i]); } }); return Math.max(1e-3, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]); }
+const mirP = (o, p) => [2 * rigMid(o) - p[0], p[1], p[2]];
+/* the joint on the other side (-1 if it sits on the middle line or has no partner) */
+function rigMate(o, k) {
+  const J = o.rig.j, mx = rigMid(o), tol = rigSize(o) * .04; if (k < 0 || !J[k] || Math.abs(J[k].p[0] - mx) < tol) return -1;
+  const t = mirP(o, J[k].p); let best = -1, bd = tol * 1.5; J.forEach((j, i) => { if (i === k) return; const d = Math.hypot(j.p[0] - t[0], j.p[1] - t[1], j.p[2] - t[2]); if (d < bd) { bd = d; best = i; } }); return best;
+}
+const mirQ = (q) => [q[0], -q[1], -q[2], q[3]];
+function mirrorPose(o, k) { if (!S3.rigMirror) return; const m = rigMate(o, k); if (m < 0 || o.rig.j[m].par < 0) return; o.rig.q = o.rig.q.slice(); o.rig.q[m] = mirQ(o.rig.q[k]); applyPose(o); }
+const qAxis = (ax, ang) => { const s2 = Math.sin(ang / 2); return [ax[0] * s2, ax[1] * s2, ax[2] * s2, Math.cos(ang / 2)]; };
+/* turn bone k by an angle around an axis given in the model's posed space (pivot = the bone's start joint) */
+function turnBone(o, k, q0, axisName, ang) {
+  o.rig.q = q0.map(q => q.slice()); const J = o.rig.j, pa = J[k].par; if (pa < 0) return;
+  const { acc, pos } = rigPose(o); let ax;
+  if (axisName === 'twist') ax = unit(sub(pos[k], pos[pa]));
+  else if (axisName === 'x') ax = [1, 0, 0]; else if (axisName === 'y') ax = [0, 1, 0]; else if (axisName === 'z') ax = [0, 0, 1];
+  else { const m = modelOf(o), inv = M4.inv(m), H = M4.pt(m, pos[pa]), e3 = eye(), toCam = unit(sub(e3, H.slice(0, 3))), a = M4.pt(inv, H.slice(0, 3)).slice(0, 3), b = M4.pt(inv, [H[0] + toCam[0], H[1] + toCam[1], H[2] + toCam[2]]).slice(0, 3); ax = unit(sub(b, a)); }
+  const dq = qAxis(ax, ang), qp = acc[pa]; o.rig.q[k] = Q.mul(Q.mul(Q.mul(Q.inv(qp), dq), qp), o.rig.q[k] || [0, 0, 0, 1]); const l = Math.hypot(...o.rig.q[k]); o.rig.q[k] = o.rig.q[k].map(v => v / l);
+  applyPose(o); mirrorPose(o, k);
+}
+const headScreen = (o, k) => { const J = o.rig.j, { pos } = rigPose(o), s2 = toScreen(pos[J[k].par], modelOf(o)); return [s2[0], s2[1]]; };
+/* R: the selected bone follows the mouse until you click (Esc cancels) */
+function rrotStart() {
+  const o = selObj(), k = S3.rigSel; if (!o || !o.rig || k < 0 || o.rig.j[k].par < 0) { V.hud('Tap a white joint first, then press R to turn its bone'); return; }
+  begin(); const c = headScreen(o, k); S3.rrot = { o, k, q0: o.rig.q.map(q => q.slice()), axis: 'view', c, a0: null, ang: 0 };
+  $('.tip', root).textContent = 'Turning: move the mouse · X / Y / Z lock an axis · T twists · click to keep · Esc cancels'; req();
+}
+function rrotMove(p) { const R2 = S3.rrot; const a = Math.atan2(p.y - R2.c[1], p.x - R2.c[0]); if (R2.a0 === null) { R2.a0 = a; return; } let d = a - R2.a0; R2.ang = -d; turnBone(R2.o, R2.k, R2.q0, R2.axis, R2.ang); }
+function rrotEnd(keep) { const R2 = S3.rrot; if (!R2) return; S3.rrot = null; if (keep) commit(); else { R2.o.rig.q = R2.q0; applyPose(R2.o); pendingBefore = null; } $('.tip', root).textContent = TIPS[S3.mode]; panel(); req(); }
 function rigDrag(a, p) {
   const o = a.o, J = o.rig.j, k = a.k, pa = J[k].par, { acc, pos } = rigPose(o), m = modelOf(o), inv = M4.inv(m);
   const Hw = M4.pt(m, pos[pa]), Cw = M4.pt(m, pos[k]), r = ray(p.x, p.y), e3 = eye(), vd = unit(sub(Cw.slice(0, 3), e3));
@@ -1295,7 +1347,7 @@ function rigDrag(a, p) {
   const T = M4.pt(inv, Tw).slice(0, 3), H = pos[pa], C = pos[k];
   const dq = Q.between(sub(C, H), sub(T, H)), qp = acc[pa];
   o.rig.q = o.rig.q.slice(); o.rig.q[k] = Q.mul(Q.mul(Q.mul(Q.inv(qp), dq), qp), o.rig.q[k] || [0, 0, 0, 1]); const l = Math.hypot(...o.rig.q[k]); o.rig.q[k] = o.rig.q[k].map(v => v / l);
-  applyPose(o);
+  applyPose(o); mirrorPose(o, k);
 }
 
 /* ---------- move arrows: drag one to slide the shape along that direction only ---------- */
@@ -1371,7 +1423,7 @@ function bindView() {
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', (e) => { e.preventDefault(); S3.cam.dist = clamp(S3.cam.dist * Math.exp(e.deltaY * (e.ctrlKey ? .01 : .0015)), .3, 80); req(); }, { passive: false });
   canvas.addEventListener('pointerdown', (e) => {
-    e.preventDefault(); try { canvas.setPointerCapture(e.pointerId); } catch { }
+    e.preventDefault(); if (S3.rrot) { rrotEnd(e.button !== 2); return; } try { canvas.setPointerCapture(e.pointerId); } catch { }
     ptrs.set(e.pointerId, pos(e));
     if (ptrs.size === 2) { if (act && act.kind === 'paint') endPaint(); if (act && act.kind === 'sculpt') sculptEnd(); if (act && act.kind === 'ink') inkEnd(); if (act && act.kind === 'uvtool') uvToolEnd(); if (act && act.commit) commit(); act = null; const [a, b] = [...ptrs.values()]; gest = { d: Math.hypot(a.cx - b.cx, a.cy - b.cy), m: [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2], dist: S3.cam.dist }; return; }
     if (ptrs.size > 2) return;
@@ -1410,6 +1462,7 @@ function bindView() {
     act = { kind: 'orbit', last: p, tap: p };
   });
   canvas.addEventListener('pointermove', (e) => {
+    if (S3.rrot && !ptrs.has(e.pointerId)) { rrotMove(pos(e)); return; }
     if (!ptrs.has(e.pointerId)) { if (e.pointerType !== 'touch') { const h = gizHit(pos(e)), k = h ? h.a.k : null; if (k !== gizHover) { gizHover = k; canvas.style.cursor = k ? 'grab' : ''; req(); } } return; } const p = pos(e); ptrs.set(e.pointerId, p);
     if (gest && ptrs.size >= 2) {
       const [a, b] = [...ptrs.values()], d = Math.hypot(a.cx - b.cx, a.cy - b.cy), mm = [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2];
@@ -1435,6 +1488,7 @@ function bindView() {
     else if (act.kind === 'bdrag') buildDrag(p);
     else if (act.kind === 'pose') rigDrag(act, p);
     else if (act.kind === 'rigmove') rigMoveDrag(act, p);
+    else if (act.kind === 'rotbone') { const a = act.axis === 'twist' ? (p.x - act.start.x) * .012 : (() => { const an = Math.atan2(p.y - act.c[1], p.x - act.c[0]); if (act.a0 === null) act.a0 = an; return -(an - act.a0); })(); turnBone(act.o, act.k, act.q0, act.axis, a); }
     else if (act.kind === 'axis') { const a = act.a, o = act.o, t = ((p.x - act.start.x) * a.dx + (p.y - act.start.y) * a.dy) / Math.max(1e-3, a.ppu); const i = 'xyz'.indexOf(a.k); let v = act.pos0[i] + t; if (S3.snap && !e.shiftKey) v = Math.round(v * 8) / 8; o.pos[i] = v; }
     act.last = p; req();
   });
@@ -1447,7 +1501,7 @@ function bindView() {
     if (a.kind === 'uvtool') { uvToolEnd(); return; }
     if (a.kind === 'sculpt') { sculptEnd(); return; }
     if (a.kind === 'bdrag') { buildUp(a); return; }
-    if (a.kind === 'pose') { commit(); panel(); return; }
+    if (a.kind === 'pose' || a.kind === 'rotbone') { commit(); panel(); return; }
     if (a.kind === 'rigmove') { const M = S3.models.get(a.o.params.model); if (M) M._rig = null; rigBind(a.o); commit(); panel(); req(); return; }
     if (a.kind === 'axis') { gizHover = null; canvas.style.cursor = ''; req(); }
     if (a.commit) { commit(); panel(); }
@@ -1581,7 +1635,7 @@ function makeSculptable(o) {
 let SK = null; // active sculpt stroke
 const sculptTouched = (st, v) => { if (!st.before.has(v)) st.before.set(v, [st.sc.W[v * 3], st.sc.W[v * 3 + 1], st.sc.W[v * 3 + 2]]); };
 function sculptStart(o, p, e) {
-  if (posed(o)) { V.hud('Reset the pose (Pose mode) before sculpting'); return false; }
+  if (o.rig) { const M0 = S3.models.get(o.params.model); if (M0 && (!M0.rest || !M0._rig)) rigBind(o); }
   const M = makeSculptable(o); if (!M) return false;
   gpuOf(o); const sc = sculptData(M); sc.grid = null; sculptGrid(sc);
   const m = modelOf(o), inv = M4.inv(m), sAvg = Math.cbrt(Math.abs(o.scl[0] * o.scl[1] * o.scl[2])) || 1;
@@ -1657,13 +1711,33 @@ function sculptRefresh() {
   req();
 }
 function sculptEnd() {
-  const st = SK; if (!st) return; SK = null; st.sc.grid = null; st.o._ray = null; if (st.o.rig) { st.M.rest = null; st.M._rig = null; }
+  const st = SK; if (!st) return; SK = null; st.sc.grid = null; st.o._ray = null; const rigged = !!st.o.rig;
   if (!st.before.size) return;
   const ids = Int32Array.from(st.before.keys()), before = new Float32Array(ids.length * 3), after = new Float32Array(ids.length * 3), W = st.sc.W;
   ids.forEach((v, i) => { before.set(st.before.get(v), i * 3); after.set([W[v * 3], W[v * 3 + 1], W[v * 3 + 2]], i * 3); });
-  const M = st.M, apply = (arr) => { const sc = sculptData(M); ids.forEach((v, i) => { sc.W[v * 3] = arr[i * 3]; sc.W[v * 3 + 1] = arr[i * 3 + 1]; sc.W[v * 3 + 2] = arr[i * 3 + 2]; }); SK = { M, sc, dirtyV: new Set(ids) }; sculptRefresh(); SK = null; };
+  const M = st.M, apply = (arr) => { const sc = sculptData(M); ids.forEach((v, i) => { sc.W[v * 3] = arr[i * 3]; sc.W[v * 3 + 1] = arr[i * 3 + 1]; sc.W[v * 3 + 2] = arr[i * 3 + 2]; }); SK = { M, sc, dirtyV: new Set(ids) }; sculptRefresh(); SK = null; if (rigged) unskin(st.o, sc, ids); };
+  if (rigged) unskin(st.o, st.sc, ids);
   const o = st.o; if (o._gpu) { const d = Object.getOwnPropertyDescriptor(o._gpu, 'lines'); if (d && 'value' in d) { freeGpu(o); } }
   hist.push({ undo: () => apply(before), redo: () => apply(after) }); if (hist.length > 60) hist.shift(); redo = []; syncHist(); panel();
+}
+/* a sculpted, posed model: work out where the changed points sit in the unposed (rest) shape */
+function unskin(o, sc, wids) {
+  const M = S3.models.get(o.params.model); if (!M || !o.rig) return;
+  if (!posed(o) || !M.rest || !M._rig) { M.rest = null; M._rig = null; return; } // not posed: the current shape is the rest shape
+  const { acc, pos } = rigPose(o), J = o.rig.j, { wi, ww } = M._rig, P = M.geo.pos, N = M.geo.nrm;
+  const rotM = (q) => { const [x, y, z, w] = q; return [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)]; }; // column-major 3x3
+  const mats = J.map((j, k) => j.par < 0 ? null : { R: rotM(acc[k]), h: J[j.par].p, H: pos[j.par] });
+  for (const w of wids) for (let t = sc.wr.st[w]; t < sc.wr.st[w + 1]; t++) {
+    const v = sc.wr.L[t], A = new Array(9).fill(0), c = [0, 0, 0]; let ws = 0;
+    for (let s2 = 0; s2 < 2; s2++) { const b = wi[v * 2 + s2], wt = ww[v * 2 + s2]; if (b < 0 || !wt) continue; const m = mats[b]; ws += wt; for (let i = 0; i < 9; i++) A[i] += m.R[i] * wt; const Rh = [m.R[0] * m.h[0] + m.R[3] * m.h[1] + m.R[6] * m.h[2], m.R[1] * m.h[0] + m.R[4] * m.h[1] + m.R[7] * m.h[2], m.R[2] * m.h[0] + m.R[5] * m.h[1] + m.R[8] * m.h[2]]; for (let i = 0; i < 3; i++) c[i] += (m.H[i] - Rh[i]) * wt; }
+    if (!ws) { M.rest.set(P.subarray(v * 3, v * 3 + 3), v * 3); M.restN.set(N.subarray(v * 3, v * 3 + 3), v * 3); continue; }
+    // invert the blended 3x3
+    const [a, b2, c2, d, e, f, g, h, i2] = A, det = a * (e * i2 - f * h) - d * (b2 * i2 - c2 * h) + g * (b2 * f - c2 * e); if (Math.abs(det) < 1e-9) continue;
+    const inv = [(e * i2 - f * h) / det, -(b2 * i2 - c2 * h) / det, (b2 * f - c2 * e) / det, -(d * i2 - f * g) / det, (a * i2 - c2 * g) / det, -(a * f - c2 * d) / det, (d * h - e * g) / det, -(a * h - b2 * g) / det, (a * e - b2 * d) / det];
+    const q = [P[v * 3] - c[0], P[v * 3 + 1] - c[1], P[v * 3 + 2] - c[2]], n = [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]];
+    const mv = (x) => [inv[0] * x[0] + inv[3] * x[1] + inv[6] * x[2], inv[1] * x[0] + inv[4] * x[1] + inv[7] * x[2], inv[2] * x[0] + inv[5] * x[1] + inv[8] * x[2]];
+    M.rest.set(mv(q), v * 3); const rn = unit(mv(n)); M.restN.set(rn, v * 3);
+  }
 }
 function addDetail() {
   const o = selObj(); if (!o || o.kind === 'group') return;
