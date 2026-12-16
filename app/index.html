@@ -39,7 +39,8 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 #top>*{app-region:no-drag}
 #top .logo{width:30px;height:30px;border-radius:50%;margin-right:6px}
 #top .name{font-weight:600;letter-spacing:.02em;margin-right:10px}
-.mbtn{padding:6px 10px;color:var(--mute)}.mbtn:hover,.mbtn.on{color:var(--ink);background:var(--panel2)}
+.mbtn{padding:6px 10px;color:var(--mute)}
+.mbtn.upd{display:inline-flex;align-items:center;gap:6px;margin-left:6px}.mbtn.upd svg{width:17px;height:17px}.mbtn.upd.busy svg{animation:updspin 1s linear infinite}.mbtn.upd.ready{background:var(--acc);color:#fff}.mbtn.upd.ok{color:var(--ok)}@keyframes updspin{to{transform:rotate(360deg)}}.mbtn:hover,.mbtn.on{color:var(--ink);background:var(--panel2)}
 .ibtn{width:38px;height:38px;display:grid;place-items:center;color:var(--mute)}
 .ibtn:hover{color:var(--ink);background:var(--panel2)}.ibtn.on{color:#fff;background:var(--acc2)}
 .ibtn[disabled]{opacity:.35}
@@ -95,6 +96,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stro
   <button class="mbtn" data-menu="adjust">Adjust</button>
   <button class="mbtn" data-menu="view">Guides</button>
   <button class="mbtn" data-menu="anim">Animate</button>
+  <button class="mbtn upd" id="bUpd" hidden title="Check for a new version of Vela"><svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></svg><span>Check for updates</span></button>
   <span class="sp"></span>
   <button class="ibtn" id="bUndo" title="Undo (Ctrl+Z)"><svg class="i" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
   <button class="ibtn" id="bRedo" title="Redo (Ctrl+Shift+Z)"><svg class="i" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>

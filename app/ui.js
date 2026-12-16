@@ -768,6 +768,29 @@ let dirtySince = false;
 setInterval(async () => { if (!dirtySince || V.playing || V.live) return; dirtySince = false; try { const b = await V.saveProject(); await V.idb.set('autosave', { at: Date.now(), name: V.doc.name, blob: b }); } catch (e) { console.warn('autosave', e); } }, 45000);
 
 if (window.velaDesktop && window.velaDesktop.onSaveNow) window.velaDesktop.onSaveNow(async () => { if (V.float) V.applyFloat(); if (V.close3D) V.close3D(); const b = await V.saveProject(); await V.idb.set('autosave', { at: Date.now(), name: V.doc.name, blob: b }); });
+/* ---------- update button (installed Windows app) ---------- */
+{
+  const D = window.velaDesktop, b = $('#bUpd');
+  if (D && D.updCheck && b) {
+    b.hidden = false; const label = $('span', b); let okT = 0;
+    const show = (s) => {
+      if (!s) return; b.classList.remove('busy', 'ready', 'ok'); clearTimeout(okT);
+      const v = s.version ? ' (you have ' + s.version + ')' : '';
+      if (s.state === 'checking') { b.classList.add('busy'); label.textContent = 'Checking…'; b.title = 'Looking for a new version' + v; }
+      else if (s.state === 'downloading') { b.classList.add('busy'); label.textContent = 'Downloading ' + (s.percent || 0) + '%'; b.title = 'Downloading Vela ' + (s.next || '') + v; }
+      else if (s.state === 'ready') { b.classList.add('ready'); label.textContent = 'Restart to update'; b.title = 'Vela ' + (s.next || '') + ' is ready. Vela saves your work, restarts and reopens it.'; }
+      else if (s.state === 'latest') { if (s.manual) { b.classList.add('ok'); label.textContent = 'Up to date'; V.hud('Vela ' + s.version + ' is the latest version'); okT = setTimeout(() => show({ state: 'idle', version: s.version }), 4000); } else show({ state: 'idle', version: s.version }); }
+      else if (s.state === 'error') { label.textContent = 'Check for updates'; b.title = 'Last check failed: ' + (s.error || 'no connection') + v; if (s.manual) V.hud('Could not check for updates. Check your internet connection.'); }
+      else { label.textContent = 'Check for updates'; b.title = 'Check for a new version of Vela' + v; }
+    };
+    D.onUpdStatus(show); D.updState().then(show).catch(() => { });
+    b.onclick = async () => {
+      const r = await D.updCheck().catch(() => null);
+      if (r && r.state === 'portable') V.hud('This portable copy can\'t update itself: opening the download page');
+      else if (r && r.state === 'dev') V.hud('Updates work in the installed app: opening the download page');
+    };
+  }
+}
 V.ui = { renderBrushes: () => renderBrushes(), renderBset: () => renderBset(), syncSliders: () => syncSliders(), persistSoon: () => persistSoon(), showTab: (t) => showTab(t) };
 /* ---------- wiring ---------- */
 V.on('doc', () => { renderLayers(); renderFrames(); $('#bUndo').disabled = !V.hist.u.length; $('#bRedo').disabled = !V.hist.r.length; V.selChanged(); });

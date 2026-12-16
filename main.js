@@ -66,23 +66,40 @@ function saveWork() {
     win.webContents.send('app:save-now');
   });
 }
+const RELEASES = 'https://github.com/saatuoi/vela-updates/releases/latest';
+let upd = { state: 'idle' }, manual = false, asked = false;
+const updSend = (st) => { upd = Object.assign({ version: app.getVersion() }, st); if (win && !win.isDestroyed()) win.webContents.send('upd:status', upd); };
+const canUpdate = () => !!(autoUpdater && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR);
+async function installNow() { await saveWork(); autoUpdater.quitAndInstall(false, true); }
 function setupUpdates() {
+  ipcMain.handle('upd:state', () => Object.assign({ version: app.getVersion(), can: canUpdate() }, upd));
+  ipcMain.handle('upd:check', async () => {
+    if (!canUpdate()) { shell.openExternal(RELEASES); return { state: app.isPackaged ? 'portable' : 'dev' }; }
+    if (upd.state === 'ready') { await installNow(); return upd; }
+    if (upd.state === 'checking' || upd.state === 'downloading') return upd;
+    manual = true; autoUpdater.checkForUpdates().catch((e) => updSend({ state: 'error', error: e && e.message })); return upd;
+  });
+  ipcMain.handle('upd:install', async () => { if (upd.state === 'ready') await installNow(); return upd; });
   // the portable .exe can't update itself; only the installed version does
-  if (!autoUpdater || !app.isPackaged || process.env.PORTABLE_EXECUTABLE_DIR) return;
+  if (!canUpdate()) return;
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  let asked = false;
+  autoUpdater.on('checking-for-update', () => updSend({ state: 'checking' }));
+  autoUpdater.on('update-not-available', () => { updSend({ state: 'latest', manual }); manual = false; });
+  autoUpdater.on('update-available', (info) => updSend({ state: 'downloading', next: info.version, percent: 0 }));
+  autoUpdater.on('download-progress', (p) => updSend({ state: 'downloading', next: upd.next, percent: Math.round(p.percent || 0) }));
   autoUpdater.on('update-downloaded', async (info) => {
-    if (asked || !win) return; asked = true;
+    updSend({ state: 'ready', next: info.version });
+    if (asked || manual || !win) { manual = false; return; } asked = true;
     const r = await dialog.showMessageBox(win, {
       type: 'info', buttons: ['Restart now', 'Later'], defaultId: 0, cancelId: 1, title: 'Vela update',
       message: `Vela ${info.version} is ready to install`,
-      detail: 'Vela will save your work, restart and reopen it. Choose Later to install the next time you close Vela.'
+      detail: 'Vela will save your work, restart and reopen it. Choose Later to install the next time you close Vela, or use the Restart to update button at the top.'
     });
-    if (r.response === 0) { await saveWork(); autoUpdater.quitAndInstall(false, true); }
+    if (r.response === 0) await installNow();
   });
-  autoUpdater.on('error', (e) => console.warn('update check failed', e && e.message));
-  const check = () => autoUpdater.checkForUpdates().catch(() => { });
+  autoUpdater.on('error', (e) => { console.warn('update check failed', e && e.message); updSend({ state: 'error', error: e && e.message, manual }); manual = false; });
+  const check = () => { if (upd.state !== 'ready' && upd.state !== 'downloading') autoUpdater.checkForUpdates().catch(() => { }); };
   setTimeout(check, 10000);
   setInterval(check, 4 * 60 * 60 * 1000);
 }

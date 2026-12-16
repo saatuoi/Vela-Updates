@@ -1,7 +1,7 @@
 {
   "name": "vela",
   "productName": "Vela",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Vela - drawing and animation studio",
   "main": "main.js",
   "scripts": {
