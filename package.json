@@ -1,0 +1,60 @@
+{
+  "name": "vela",
+  "productName": "Vela",
+  "version": "1.9.0",
+  "description": "Vela - drawing and animation studio",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win",
+    "release": "electron-builder --win --publish always"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.vela.studio",
+    "productName": "Vela",
+    "files": [
+      "main.js",
+      "preload.js",
+      "link-server.js",
+      "qrcode/**/*",
+      "app/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "vela.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "vela.ico",
+      "shortcutName": "Vela",
+      "artifactName": "Vela-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "saatuoi",
+        "repo": "vela-updates",
+        "releaseType": "release"
+      }
+    ],
+    "portable": {
+      "artifactName": "Vela-Portable-${version}.${ext}"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/saatuoi/vela-updates.git"
+  },
+  "author": "saatuoi",
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  }
+}

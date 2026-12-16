@@ -1,0 +1,1043 @@
+/* Vela 3D: posable shapes, paint on them, build your own from points, turn pen shapes into 3D, place renders on the canvas.
+   Plain WebGL2, no libraries. */
+'use strict';
+{
+const { mk, cx, clamp } = V;
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const D2R = Math.PI / 180;
+
+/* ================= math (column-major 4x4) ================= */
+const M4 = {
+  id: () => { const m = new Float32Array(16); m[0] = m[5] = m[10] = m[15] = 1; return m; },
+  mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; },
+  persp(fy, asp, n, f) { const t = 1 / Math.tan(fy / 2), m = new Float32Array(16); m[0] = t / asp; m[5] = t; m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f); return m; },
+  ortho(hw, hh, n, f) { const m = M4.id(); m[0] = 1 / hw; m[5] = 1 / hh; m[10] = -2 / (f - n); m[14] = -(f + n) / (f - n); return m; },
+  look(e, t, u) {
+    let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2]; let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+    let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx; l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    return new Float32Array([xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0, -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1]);
+  },
+  inv(m) {
+    const a = m, o = new Float32Array(16);
+    const b00 = a[0] * a[5] - a[1] * a[4], b01 = a[0] * a[6] - a[2] * a[4], b02 = a[0] * a[7] - a[3] * a[4], b03 = a[1] * a[6] - a[2] * a[5], b04 = a[1] * a[7] - a[3] * a[5], b05 = a[2] * a[7] - a[3] * a[6];
+    const b06 = a[8] * a[13] - a[9] * a[12], b07 = a[8] * a[14] - a[10] * a[12], b08 = a[8] * a[15] - a[11] * a[12], b09 = a[9] * a[14] - a[10] * a[13], b10 = a[9] * a[15] - a[11] * a[13], b11 = a[10] * a[15] - a[11] * a[14];
+    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06; if (!det) return M4.id(); det = 1 / det;
+    o[0] = (a[5] * b11 - a[6] * b10 + a[7] * b09) * det; o[1] = (a[2] * b10 - a[1] * b11 - a[3] * b09) * det; o[2] = (a[13] * b05 - a[14] * b04 + a[15] * b03) * det; o[3] = (a[10] * b04 - a[9] * b05 - a[11] * b03) * det;
+    o[4] = (a[6] * b08 - a[4] * b11 - a[7] * b07) * det; o[5] = (a[0] * b11 - a[2] * b08 + a[3] * b07) * det; o[6] = (a[14] * b02 - a[12] * b05 - a[15] * b01) * det; o[7] = (a[8] * b05 - a[10] * b02 + a[11] * b01) * det;
+    o[8] = (a[4] * b10 - a[5] * b08 + a[7] * b06) * det; o[9] = (a[1] * b08 - a[0] * b10 - a[3] * b06) * det; o[10] = (a[12] * b04 - a[13] * b02 + a[15] * b00) * det; o[11] = (a[9] * b02 - a[8] * b04 - a[11] * b00) * det;
+    o[12] = (a[5] * b07 - a[4] * b09 - a[6] * b06) * det; o[13] = (a[0] * b09 - a[1] * b07 + a[2] * b06) * det; o[14] = (a[13] * b01 - a[12] * b03 - a[14] * b00) * det; o[15] = (a[8] * b03 - a[9] * b01 + a[10] * b00) * det;
+    return o;
+  },
+  rx(a) { const m = M4.id(), c = Math.cos(a), s = Math.sin(a); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; },
+  ry(a) { const m = M4.id(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; },
+  rz(a) { const m = M4.id(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; },
+  tr(x, y, z) { const m = M4.id(); m[12] = x; m[13] = y; m[14] = z; return m; },
+  sc(x, y, z) { const m = M4.id(); m[0] = x; m[5] = y; m[10] = z; return m; },
+  pt(m, p) { const x = p[0], y = p[1], z = p[2], w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(m[0] * x + m[4] * y + m[8] * z + m[12]) / w, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w, (m[2] * x + m[6] * y + m[10] * z + m[14]) / w, w]; },
+  nrm(m) { const i = M4.inv(m); return new Float32Array([i[0], i[4], i[8], i[1], i[5], i[9], i[2], i[6], i[10]]); },
+};
+const modelOf = (o) => M4.mul(M4.tr(...o.pos), M4.mul(M4.ry(o.rot[1] * D2R), M4.mul(M4.rx(o.rot[0] * D2R), M4.mul(M4.rz(o.rot[2] * D2R), M4.sc(...o.scl)))));
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+/* ================= geometry ================= */
+/* polygon triangulation (ear clipping, no holes); pts: [[x,y]], returns index triples */
+const earcut = (pts) => {
+  const n = pts.length; if (n < 3) return [];
+  let area = 0; for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
+  const idx = [...Array(n).keys()]; if (area < 0) idx.reverse();
+  const tri = [], cr = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const inside = (p, a, b, c) => cr(a, b, p) >= 0 && cr(b, c, p) >= 0 && cr(c, a, p) >= 0;
+  let guard = 0;
+  while (idx.length > 3 && guard++ < n * n) {
+    let cut = false;
+    for (let i = 0; i < idx.length; i++) {
+      const ia = idx[(i + idx.length - 1) % idx.length], ib = idx[i], ic = idx[(i + 1) % idx.length], a = pts[ia], b = pts[ib], c = pts[ic];
+      if (cr(a, b, c) <= 1e-12) continue;
+      let ok = true; for (const j of idx) { if (j === ia || j === ib || j === ic) continue; if (inside(pts[j], a, b, c)) { ok = false; break; } }
+      if (!ok) continue;
+      tri.push([ia, ib, ic]); idx.splice(i, 1); cut = true; break;
+    }
+    if (!cut) { // degenerate leftovers: fan them
+      for (let i = 1; i < idx.length - 1; i++) tri.push([idx[0], idx[i], idx[i + 1]]); idx.length = 0; break;
+    }
+  }
+  if (idx.length === 3) tri.push([idx[0], idx[1], idx[2]]);
+  return tri;
+};
+class Geo {
+  constructor() { this.p = []; this.n = []; this.t = []; this.i = []; }
+  v(p, n, t) { this.p.push(...p); this.n.push(...n); this.t.push(...t); return this.p.length / 3 - 1; }
+  /* parametric patch: f(u,v) -> [p, n]; uv mapped into rect r=[u0,v0,u1,v1] */
+  grid(f, nu, nv, r = [0, 0, 1, 1]) {
+    const base = this.p.length / 3;
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) { const u = i / nu, v = j / nv, [p, n] = f(u, v); this.v(p, n, [r[0] + u * (r[2] - r[0]), r[1] + v * (r[3] - r[1])]); }
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const a = base + j * (nu + 1) + i, b = a + 1, c = a + nu + 1, d = c + 1; this.i.push(a, c, b, b, c, d); }
+  }
+  /* flat polygon (3D points), uv from projection into rect */
+  poly(ps, r = [0, 0, 1, 1]) {
+    let nx = 0, ny = 0, nz = 0; for (let i = 0; i < ps.length; i++) { const a = ps[i], b = ps[(i + 1) % ps.length]; nx += (a[1] - b[1]) * (a[2] + b[2]); ny += (a[2] - b[2]) * (a[0] + b[0]); nz += (a[0] - b[0]) * (a[1] + b[1]); }
+    const n = unit([nx, ny, nz]); const ax = Math.abs(n[0]) > .9 ? [0, 1, 0] : [1, 0, 0]; const e1 = unit(crs(ax, n)), e2 = crs(n, e1);
+    const p2 = ps.map(p => [dot(p, e1), dot(p, e2)]);
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of p2) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const s = Math.max(x1 - x0, y1 - y0) || 1, ow = (s - (x1 - x0)) / 2, oh = (s - (y1 - y0)) / 2;
+    const base = this.p.length / 3;
+    ps.forEach((p, k) => this.v(p, n, [r[0] + (p2[k][0] - x0 + ow) / s * (r[2] - r[0]), r[1] + (p2[k][1] - y0 + oh) / s * (r[3] - r[1])]));
+    for (const [a, b, c] of earcut(p2)) this.i.push(base + a, base + b, base + c);
+  }
+}
+const cell = (i, cols, rows, pad = .01) => { const x = i % cols, y = Math.floor(i / cols); return [(x + pad) / cols, (y + pad) / rows, (x + 1 - pad) / cols, (y + 1 - pad) / rows]; };
+const discUV = (r) => (u, v) => [(r[0] + r[2]) / 2 + Math.cos(u * 2 * Math.PI) * v * (r[2] - r[0]) / 2, (r[1] + r[3]) / 2 + Math.sin(u * 2 * Math.PI) * v * (r[3] - r[1]) / 2];
+const disc = (g, y, rad, seg, r, up) => {
+  const base = g.p.length / 3, uv = discUV(r);
+  for (let j = 0; j <= 1; j++) for (let i = 0; i <= seg; i++) { const u = i / seg, a = u * 2 * Math.PI, rr = j ? rad : 0; g.v([Math.cos(a) * rr, y, Math.sin(a) * rr], [0, up, 0], uv(u, j)); }
+  for (let i = 0; i < seg; i++) g.i.push(base + i, base + seg + 1 + i, base + seg + 2 + i);
+};
+/* lathe profile: [[r,y]], sharp corners keep their own normals */
+const lathe = (g, prof, seg) => {
+  const pts = []; const L = prof.length;
+  const segN = (a, b) => { const dr = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dr, dy) || 1; return [dy / l, -dr / l]; };
+  let len = 0; const acc = [0]; for (let i = 1; i < L; i++) { len += Math.hypot(prof[i][0] - prof[i - 1][0], prof[i][1] - prof[i - 1][1]); acc.push(len); }
+  for (let i = 0; i < L; i++) {
+    const nPrev = i > 0 ? segN(prof[i - 1], prof[i]) : null, nNext = i < L - 1 ? segN(prof[i], prof[i + 1]) : null;
+    const v = len ? acc[i] / len : 0;
+    if (nPrev && nNext && nPrev[0] * nNext[0] + nPrev[1] * nNext[1] < Math.cos(35 * D2R)) { pts.push([prof[i], nPrev, v]); pts.push([prof[i], nNext, v]); }
+    else { const n = nPrev && nNext ? [nPrev[0] + nNext[0], nPrev[1] + nNext[1]] : (nPrev || nNext); const l = Math.hypot(n[0], n[1]) || 1; pts.push([prof[i], [n[0] / l, n[1] / l], v]); }
+  }
+  const base = g.p.length / 3;
+  for (const [[r, y], [nr, ny], v] of pts) for (let i = 0; i <= seg; i++) { const a = i / seg * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a); g.v([c * r, y, s * r], [c * nr, ny, s * nr], [i / seg, v]); }
+  for (let j = 0; j < pts.length - 1; j++) { if (pts[j][0] === pts[j + 1][0]) continue; for (let i = 0; i < seg; i++) { const a = base + j * (seg + 1) + i, b = a + 1, c = a + seg + 1, d = c + 1; g.i.push(a, c, b, b, c, d); } }
+};
+const extrude = (g, poly, depth) => {
+  let area = 0; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; area += a[0] * b[1] - b[0] * a[1]; }
+  const P = area < 0 ? poly.slice().reverse() : poly, n = P.length, z = depth / 2;
+  g.poly(P.map(([x, y]) => [x, y, z]), [0, 0, .5, .5]);
+  g.poly(P.slice().reverse().map(([x, y]) => [x, y, -z]), [.5, 0, 1, .5]);
+  const sn = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [dy / l, -dx / l]; };
+  let per = 0; const acc = [0]; for (let i = 0; i < n; i++) { per += Math.hypot(P[(i + 1) % n][0] - P[i][0], P[(i + 1) % n][1] - P[i][1]); acc.push(per); }
+  const vn = (i, side) => { const pr = sn(P[(i - 1 + n) % n], P[i]), nx = sn(P[i], P[(i + 1) % n]); if (pr[0] * nx[0] + pr[1] * nx[1] >= Math.cos(35 * D2R)) { const s = [pr[0] + nx[0], pr[1] + nx[1]], l = Math.hypot(s[0], s[1]) || 1; return [s[0] / l, s[1] / l]; } return side ? nx : pr; };
+  for (let i = 0; i < n; i++) {
+    const a = P[i], b = P[(i + 1) % n], na = vn(i, 1), nb = vn((i + 1) % n, 0), u0 = acc[i] / per, u1 = acc[i + 1] / per, base = g.p.length / 3;
+    g.v([a[0], a[1], z], [na[0], na[1], 0], [u0, .52]); g.v([b[0], b[1], z], [nb[0], nb[1], 0], [u1, .52]);
+    g.v([a[0], a[1], -z], [na[0], na[1], 0], [u0, .99]); g.v([b[0], b[1], -z], [nb[0], nb[1], 0], [u1, .99]);
+    g.i.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+  }
+};
+/* faces of a built shape: closed loops of its lines (triangles, quads, and flat loops up to 8) */
+const findFaces = (pts, edges) => {
+  const n = pts.length, adj = Array.from({ length: n }, () => new Set());
+  for (const [a, b] of edges) if (a !== b && a < n && b < n) { adj[a].add(b); adj[b].add(a); }
+  const faces = [], seen = new Set();
+  const chordless = (cyc) => { for (let i = 0; i < cyc.length; i++) for (let j = i + 2; j < cyc.length; j++) { if (i === 0 && j === cyc.length - 1) continue; if (adj[cyc[i]].has(cyc[j])) return false; } return true; };
+  const planar = (cyc) => { if (cyc.length <= 3) return true; const ps = cyc.map(i => pts[i]); let nn = [0, 0, 0]; for (let i = 0; i < ps.length; i++) { const a = ps[i], b = ps[(i + 1) % ps.length]; nn[0] += (a[1] - b[1]) * (a[2] + b[2]); nn[1] += (a[2] - b[2]) * (a[0] + b[0]); nn[2] += (a[0] - b[0]) * (a[1] + b[1]); } const l = Math.hypot(...nn); if (l < 1e-9) return false; nn = nn.map(v => v / l); const d0 = dot(nn, ps[0]); let size = 0; for (const p of ps) size = Math.max(size, Math.hypot(...sub(p, ps[0]))); return ps.every(p => Math.abs(dot(nn, p) - d0) < size * .04); };
+  let budget = 300000;
+  const dfs = (start, cur, path) => {
+    if (path.length > 8 || --budget < 0) return;
+    for (const nx of adj[cur]) {
+      if (nx === start && path.length >= 3) {
+        if (path[1] > path[path.length - 1]) continue; // each loop once per direction
+        const key = path.slice().sort((a, b) => a - b).join(','); if (seen.has(key)) continue;
+        if (chordless(path) && (path.length <= 4 || planar(path))) { if (path.length === 4 && !planar(path)) { seen.add(key); faces.push([path[0], path[1], path[2]], [path[0], path[2], path[3]]); continue; } seen.add(key); faces.push(path.slice()); }
+        continue;
+      }
+      if (nx <= start || path.includes(nx)) continue;
+      path.push(nx); dfs(start, nx, path); path.pop();
+    }
+  };
+  for (let s = 0; s < n; s++) dfs(s, s, [s]);
+  return faces;
+};
+/* build geometry for an object; lo = coarse version (for edge lines) */
+const build = (o, lo) => {
+  const g = new Geo(), k = o.kind, P = o.params || {}, R = lo ? .25 : 1, S = (x) => Math.max(4, Math.round(x * R));
+  const TAU = 2 * Math.PI;
+  if (k === 'cube') {
+    const F = [[[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]];
+    F.forEach(([n, u, v], i) => { const c = (a, b) => [n[0] / 2 + u[0] * a + v[0] * b, n[1] / 2 + u[1] * a + v[1] * b, n[2] / 2 + u[2] * a + v[2] * b]; g.poly([c(-.5, -.5), c(.5, -.5), c(.5, .5), c(-.5, .5)], cell(i, 3, 2)); });
+  } else if (k === 'sphere') {
+    g.grid((u, v) => { const th = v * Math.PI, ph = u * TAU, n = [Math.sin(th) * Math.cos(ph), -Math.cos(th), Math.sin(th) * Math.sin(ph)]; return [n.map(x => x / 2), n]; }, S(64), S(40));
+  } else if (k === 'cylinder') {
+    const s = S(64);
+    g.grid((u, v) => { const a = u * TAU, c = Math.cos(a), si = Math.sin(a); return [[c / 2, v - .5, si / 2], [c, 0, si]]; }, s, 1, [0, 0, 1, .49]);
+    disc(g, .5, .5, s, [.005, .505, .495, .995], 1);
+    disc(g, -.5, .5, s, [.505, .505, .995, .995], -1);
+  } else if (k === 'cone') {
+    const s = S(64);
+    g.grid((u, v) => { const a = u * TAU, c = Math.cos(a), si = Math.sin(a), r = .5 * (1 - v); return [[c * r, v - .5, si * r], unit([c, .5, si])]; }, s, S(8), [0, 0, 1, .49]);
+    disc(g, -.5, .5, s, [.25, .51, .75, .99], -1);
+  } else if (k === 'torus') {
+    const Rr = .35, r = .15;
+    g.grid((u, v) => { const a = u * TAU, b = v * TAU, c = Math.cos(a), s = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b); return [[(Rr + r * cb) * c, r * sb, (Rr + r * cb) * s], [cb * c, sb, cb * s]]; }, S(72), S(32));
+  } else if (k === 'pyramid') {
+    const ap = [0, .5, 0], b = [[-.5, -.5, -.5], [.5, -.5, -.5], [.5, -.5, .5], [-.5, -.5, .5]];
+    for (let i = 0; i < 4; i++) g.poly([b[(i + 1) % 4], b[i], ap], cell(i, 3, 2));
+    g.poly(b.slice(), cell(4, 3, 2));
+  } else if (k === 'plane') {
+    g.poly([[-.5, 0, .5], [.5, 0, .5], [.5, 0, -.5], [-.5, 0, -.5]]);
+  } else if (k === 'extrude') {
+    extrude(g, P.poly, P.depth || .3);
+  } else if (k === 'lathe') {
+    lathe(g, P.profile, S(64));
+  } else if (k === 'built') {
+    const pts = P.pts || [], faces = findFaces(pts, P.edges || []), cols = Math.max(1, Math.ceil(Math.sqrt(faces.length))), rows = Math.max(1, Math.ceil(faces.length / cols));
+    faces.forEach((f, i) => g.poly(f.map(j => pts[j]), cell(i, cols, rows, .03)));
+    g.faces = faces.length;
+  }
+  return g;
+};
+/* edges worth drawing: outlines and creases, not the hidden diagonals of flat quads */
+const featureEdges = (g) => {
+  const key = (i) => `${Math.round(g.p[i * 3] * 1e4)},${Math.round(g.p[i * 3 + 1] * 1e4)},${Math.round(g.p[i * 3 + 2] * 1e4)}`;
+  const weld = new Map(), wid = []; for (let i = 0; i < g.p.length / 3; i++) { const k = key(i); if (!weld.has(k)) weld.set(k, weld.size); wid.push(weld.get(k)); }
+  const E = new Map();
+  for (let t = 0; t < g.i.length; t += 3) {
+    const a = g.i[t], b = g.i[t + 1], c = g.i[t + 2], pa = [g.p[a * 3], g.p[a * 3 + 1], g.p[a * 3 + 2]], pb = [g.p[b * 3], g.p[b * 3 + 1], g.p[b * 3 + 2]], pc = [g.p[c * 3], g.p[c * 3 + 1], g.p[c * 3 + 2]];
+    const cr = crs(sub(pb, pa), sub(pc, pa)); if (Math.hypot(...cr) < 1e-12) continue; const n = unit(cr);
+    for (const [x, y] of [[a, b], [b, c], [c, a]]) { const wa = wid[x], wb = wid[y]; if (wa === wb) continue; const k = wa < wb ? wa + '_' + wb : wb + '_' + wa; let e = E.get(k); if (!e) E.set(k, e = { x, y, ns: [] }); e.ns.push(n); }
+  }
+  const out = [];
+  for (const e of E.values()) {
+    let keep = e.ns.length === 1;
+    if (!keep) for (let i = 1; i < e.ns.length && !keep; i++) if (Math.abs(dot(e.ns[0], e.ns[i])) < .9999) keep = true;
+    if (keep) out.push(g.p.slice(e.x * 3, e.x * 3 + 3), g.p.slice(e.y * 3, e.y * 3 + 3));
+  }
+  return out;
+};
+
+/* ================= GL ================= */
+const VS_MESH = `#version 300 es
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec2 aT;
+uniform mat4 uVP, uM; uniform mat3 uNM;
+out vec3 vW; out vec3 vN; out vec2 vT;
+void main(){ vec4 w = uM*vec4(aP,1.); vW = w.xyz; vN = uNM*aN; vT = aT; gl_Position = uVP*w; }`;
+const FS_MESH = `#version 300 es
+precision highp float;
+in vec3 vW; in vec3 vN; in vec2 vT;
+uniform vec3 uCol, uL, uCam; uniform float uAmb, uShine, uId; uniform int uStyle; uniform sampler2D uTex; uniform bool uHasTex;
+layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
+void main(){
+  vec3 N = normalize(vN), Vd = normalize(uCam - vW); if (dot(N,Vd) < 0.) N = -N;
+  vec3 alb = uCol; if (uHasTex) { vec4 t = texture(uTex, vT); alb = t.rgb + alb*(1.-t.a); }
+  float d = max(dot(N,uL),0.), hemi = .78 + .22*N.y; vec3 c;
+  if (uStyle == 1) { float b = d > .55 ? 1. : d > .12 ? .55 : .22; c = alb*(uAmb*hemi + (1.-uAmb)*b); }
+  else if (uStyle == 2) c = alb;
+  else { vec3 H = normalize(uL + Vd); c = alb*(uAmb*hemi + (1.-uAmb)*d) + vec3(uShine*pow(max(dot(N,H),0.), 48.)*step(0.,d)); }
+  o0 = vec4(c,1.); o1 = vec4(N*.5+.5, uId/255.);
+}`;
+const VS_LINE = `#version 300 es
+layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in vec2 aC;
+uniform mat4 uVP, uM; uniform vec2 uRes; uniform float uW;
+void main(){
+  vec4 a = uVP*uM*vec4(aA,1.), b = uVP*uM*vec4(aB,1.);
+  a.z -= .0012*a.w; b.z -= .0012*b.w;
+  vec2 sa = a.xy/a.w*uRes, sb = b.xy/b.w*uRes; vec2 d = sb - sa; float l = length(d); d = l > 1e-5 ? d/l : vec2(1.,0.);
+  vec2 n = vec2(-d.y, d.x);
+  vec4 p = aC.x < .5 ? a : b;
+  p.xy += (n*aC.y*uW + d*(aC.x < .5 ? -1. : 1.)*uW*.5)/uRes*p.w;
+  gl_Position = p;
+}`;
+const FS_FLAT = `#version 300 es
+precision highp float; uniform vec4 uC; layout(location=0) out vec4 o0;
+void main(){ o0 = vec4(uC.rgb*uC.a, uC.a); }`;
+const VS_DOT = `#version 300 es
+layout(location=0) in vec3 aA; layout(location=1) in vec2 aC; layout(location=2) in vec3 aCol;
+uniform mat4 uVP, uM; uniform vec2 uRes; uniform float uW; out vec2 vC; out vec3 vCol;
+void main(){ vec4 p = uVP*uM*vec4(aA,1.); p.z -= .003*p.w; p.xy += aC*uW/uRes*p.w; vC = aC; vCol = aCol; gl_Position = p; }`;
+const FS_DOT = `#version 300 es
+precision highp float; in vec2 vC; in vec3 vCol; layout(location=0) out vec4 o0;
+void main(){ float r = length(vC); if (r > 1.) discard; float e = smoothstep(1., .82, r); vec3 c = r > .62 ? vec3(1.) : vCol; o0 = vec4(c*e, e); }`;
+const VS_GRID = `#version 300 es
+layout(location=0) in vec3 aP; uniform mat4 uVP; out vec3 vP; void main(){ vP = aP; gl_Position = uVP*vec4(aP,1.); }`;
+const FS_GRID = `#version 300 es
+precision highp float; in vec3 vP; uniform vec4 uC; uniform vec3 uT; layout(location=0) out vec4 o0;
+void main(){ float f = clamp(1. - length(vP.xz - uT.xz)/9., 0., 1.); float a = uC.a*f*f; o0 = vec4(uC.rgb*a, a); }`;
+const VS_SHADOW = `#version 300 es
+layout(location=0) in vec3 aP; uniform mat4 uVP, uM; uniform vec3 uL; uniform float uG;
+void main(){ vec4 w = uM*vec4(aP,1.); float h = max(w.y - uG, 0.); vec3 p = w.xyz - uL*(h/max(uL.y,.15)); p.y = uG + .0015; gl_Position = uVP*vec4(p,1.); }`;
+const VS_FULL = `#version 300 es
+const vec2 P[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3)); void main(){ gl_Position = vec4(P[gl_VertexID],0,1); }`;
+const FS_COMP = `#version 300 es
+precision highp float;
+uniform sampler2D uCol, uNrm, uDep; uniform int uSS; uniform float uT, uNear, uFar; uniform bool uOrtho, uOutline, uExport;
+uniform vec3 uLineCol, uBg, uSelCol; uniform float uSel; uniform vec2 uOff;
+out vec4 o;
+float lin(float z){ if (uOrtho) return 1. + z*(uFar-uNear); float n = uNear, f = uFar; z = z*2.-1.; return 2.*n*f/(f+n-z*(f-n)); }
+float edgeAt(ivec2 p, out float sel){
+  ivec2 sz = textureSize(uDep, 0); sel = 0.;
+  vec4 nc = texelFetch(uNrm, p, 0); float dc = texelFetch(uDep, p, 0).r; float lc = lin(dc); bool bc = dc >= 1.;
+  float e = 0.; int t = int(uT);
+  for (int k = 0; k < 8; k++) {
+    ivec2 o2 = k==0?ivec2(1,0):k==1?ivec2(-1,0):k==2?ivec2(0,1):k==3?ivec2(0,-1):k==4?ivec2(1,1):k==5?ivec2(-1,-1):k==6?ivec2(1,-1):ivec2(-1,1);
+    ivec2 q = clamp(p + o2*t, ivec2(0), sz-1);
+    vec4 nq = texelFetch(uNrm, q, 0); float dq = texelFetch(uDep, q, 0).r; bool bq = dq >= 1.;
+    float ec = 0.;
+    if (bc != bq) ec = 1.;
+    else if (!bc) {
+      if (abs(nc.a - nq.a) > .002) ec = 1.;
+      else { float lq = lin(dq); if (abs(lc - lq) > .03*max(lc,lq) + (uOrtho ? .002 : .0)) ec = 1.; if (dot(nc.rgb*2.-1., nq.rgb*2.-1.) < .55) ec = 1.; }
+    }
+    if (ec > 0.) { e = 1.; if (uSel > 0. && (abs(nc.a*255. - uSel) < .5 || abs(nq.a*255. - uSel) < .5)) sel = 1.; }
+  }
+  return e;
+}
+void main(){
+  ivec2 base = ivec2(gl_FragCoord.xy - uOff)*uSS;
+  vec2 tsz = vec2(textureSize(uCol, 0));
+  vec4 c = texture(uCol, (vec2(base) + float(uSS)*.5)/tsz);
+  float cov = 0., scov = 0.;
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { if (i >= uSS || j >= uSS) continue; float s; float e = edgeAt(base + ivec2(i,j), s); cov += e; scov += s; }
+  float n = float(uSS*uSS); cov /= n; scov /= n;
+  vec3 rgb; float a;
+  if (uExport) { a = c.a; rgb = a > 0. ? c.rgb/a : vec3(0.); }
+  else { rgb = c.rgb + uBg*(1.-c.a); a = 1.; }
+  if (uOutline && cov > 0.) { rgb = mix(rgb, uLineCol, cov); a = max(a, cov); }
+  if (!uExport && scov > 0.) rgb = mix(rgb, uSelCol, scov);
+  o = vec4(rgb, a);
+}`;
+const FS_PICK = `#version 300 es
+precision highp float; in vec3 vW; in vec3 vN; in vec2 vT; uniform float uId;
+layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
+void main(){ vec2 t = clamp(vT, 0., 1.); vec2 q = floor(t*65535.); o0 = vec4(floor(q.x/256.), mod(q.x,256.), floor(q.y/256.), mod(q.y,256.))/255.; o1 = vec4(uId/255., 0, 0, 1); }`;
+
+const R3 = {}; // renderer state
+const hex3 = (h) => { const [r, g, b] = V.hexToRgb(h); return [r / 255, g / 255, b / 255]; };
+function glInit(canvas) {
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true, premultipliedAlpha: true });
+  if (!gl) return null;
+  const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+  const prog = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const nm = gl.getActiveUniform(p, i).name; u[nm] = gl.getUniformLocation(p, nm); } const a = {}; const na = gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES); for (let i = 0; i < na; i++) { const nm = gl.getActiveAttrib(p, i).name; a[nm] = gl.getAttribLocation(p, nm); } return { p, u, a }; };
+  Object.assign(R3, { gl, P: { mesh: prog(VS_MESH, FS_MESH), line: prog(VS_LINE, FS_FLAT), dot: prog(VS_DOT, FS_DOT), grid: prog(VS_GRID, FS_GRID), shadow: prog(VS_SHADOW, FS_FLAT), comp: prog(VS_FULL, FS_COMP), pick: prog(VS_MESH, FS_PICK) } });
+  // unit quad corners for instanced lines and dots
+  R3.qbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, R3.qbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  R3.dbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, R3.dbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  const gp = []; for (let i = -20; i <= 20; i++) { gp.push(i * .5, 0, -10, i * .5, 0, 10, -10, 0, i * .5, 10, 0, i * .5); }
+  R3.grid = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, R3.grid); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gp), gl.STATIC_DRAW); R3.gridN = gp.length / 3;
+  R3.max = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), 8192);
+  return gl;
+}
+const tex = (gl, w, h, ifmt, fmt, type, filt) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, null); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+function makeTarget(w, h) {
+  const gl = R3.gl, t = { w, h };
+  t.col = tex(gl, w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+  t.nrm = tex(gl, w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+  t.dep = tex(gl, w, h, gl.DEPTH24_STENCIL8, gl.DEPTH_STENCIL, gl.UNSIGNED_INT_24_8, gl.NEAREST);
+  t.fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.col, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, t.nrm, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.TEXTURE_2D, t.dep, 0);
+  return t;
+}
+const freeTarget = (t) => { if (!t) return; const gl = R3.gl; gl.deleteTexture(t.col); gl.deleteTexture(t.nrm); gl.deleteTexture(t.dep); gl.deleteFramebuffer(t.fb); if (t.out) { gl.deleteTexture(t.out); gl.deleteFramebuffer(t.ofb); } };
+/* per-object GPU buffers */
+function gpuOf(o) {
+  const gl = R3.gl;
+  if (o._gpu && o._gpu.ver === o._ver) return o._gpu;
+  if (o._gpu) freeGpu(o);
+  const g = build(o, false), lo = build(o, true), fe = featureEdges(lo);
+  const G = { ver: o._ver, n: g.i.length, faces: g.faces };
+  G.vao = gl.createVertexArray(); gl.bindVertexArray(G.vao);
+  const buf = (data, loc, size) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); return b; };
+  G.bufs = [buf(g.p, 0, 3), buf(g.n, 1, 3), buf(g.t, 2, 2)];
+  G.ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(g.i), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  G.pos = g.p; // for shadows & bounds
+  let segs = fe;
+  if (o.kind === 'built') { segs = []; const P = o.params.pts; for (const [a, b] of o.params.edges) if (P[a] && P[b]) segs.push(P[a], P[b]); }
+  G.lines = lineVao(segs); G.nl = segs.length / 2;
+  o._gpu = G; return G;
+}
+function lineVao(segs) {
+  const gl = R3.gl, vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, R3.qbuf); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+  const d = new Float32Array(segs.length * 3); segs.forEach((p, i) => d.set(p, i * 3));
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, d.length ? d : new Float32Array(6), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribDivisor(0, 1);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.vertexAttribDivisor(1, 1);
+  gl.bindVertexArray(null); return { vao, b };
+}
+function freeGpu(o) { const gl = R3.gl, G = o._gpu; if (!G) return; gl.deleteVertexArray(G.vao); G.bufs.forEach(b => gl.deleteBuffer(b)); gl.deleteBuffer(G.ib); gl.deleteVertexArray(G.lines.vao); gl.deleteBuffer(G.lines.b); o._gpu = null; }
+function texOf(o) {
+  const gl = R3.gl; if (!o.tex) return null;
+  if (!o._gtex) { o._gtex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, o._gtex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.tex); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); o._dirty = null; }
+  else if (o._dirty) {
+    const r = o._dirty; o._dirty = null; gl.bindTexture(gl.TEXTURE_2D, o._gtex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    if (r === true) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, o.tex);
+    else { const x = Math.max(0, r.x | 0), y = Math.max(0, r.y | 0), w = Math.min(o.tex.width - x, Math.ceil(r.w) + 2), h = Math.min(o.tex.height - y, Math.ceil(r.h) + 2); if (w > 0 && h > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, cx(o.tex).getImageData(x, y, w, h)); }
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }
+  return o._gtex;
+}
+
+/* ================= scene ================= */
+const LOOK0 = { style: 'soft', outline: true, outW: 2, outCol: '#1b1220', edges: false, hidden: false, shadow: true, lightAz: 35, lightEl: 50, amb: .35, shine: .25, lens: 40, flat: false, grid: true, frame: true };
+const S3 = { objs: [], sel: null, cam: { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }, look: Object.assign({}, LOOK0), mode: 'view', moveAxis: 'ground', snap: true, buildH: 0, bsel: -1, texSize: V.isIOS ? 1024 : 2048 };
+V.scene3d = S3;
+let uid = 1;
+const NAMES = { cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
+const restY = { cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, extrude: .5, lathe: 0, built: 0 };
+const PALETTE = ['#d9d4dc', '#e6b8c9', '#b9d6e8', '#c9e3c2', '#f0dcae', '#d2c4ef'];
+function addObj(kind, params, extra) {
+  const n = S3.objs.length;
+  const o = Object.assign({ id: uid++, name: NAMES[kind] || 'Shape', kind, params: params || {}, pos: [0, restY[kind] ?? .5, 0], rot: [0, 0, 0], scl: [1, 1, 1], color: PALETTE[n % PALETTE.length], visible: true, tex: null, _ver: 1 }, extra || {});
+  if (n && !extra?.pos && kind !== 'built') { const a = n * 2.4; o.pos[0] = Math.round(Math.cos(a) * Math.min(2.5, .6 + n * .35) * 4) / 4; o.pos[2] = Math.round(Math.sin(a) * Math.min(2.5, .6 + n * .35) * 4) / 4; }
+  S3.objs.push(o); ALL.set(o.id, o); S3.sel = o; return o;
+}
+const ALL = new Map();
+const selObj = () => S3.objs.includes(S3.sel) ? S3.sel : null;
+
+/* ================= camera ================= */
+const eye = () => { const c = S3.cam, y = c.yaw * D2R, p = c.pitch * D2R; return [c.tgt[0] + Math.cos(p) * Math.sin(y) * c.dist, c.tgt[1] + Math.sin(p) * c.dist, c.tgt[2] + Math.cos(p) * Math.cos(y) * c.dist]; };
+/* view-projection; frac = part of the viewport height covered (for the export frame) */
+function camVP(w, h, frac = 1) {
+  const L = S3.look, e = eye(), view = M4.look(e, S3.cam.tgt, [0, 1, 0]), asp = w / h, near = Math.max(.01, S3.cam.dist * .02), far = S3.cam.dist * 30 + 30;
+  let proj;
+  if (L.flat) { const hh = S3.cam.dist * Math.tan(L.lens * D2R / 2) * frac; proj = M4.ortho(hh * asp, hh, -S3.cam.dist * 2, far); }
+  else proj = M4.persp(2 * Math.atan(Math.tan(L.lens * D2R / 2) * frac), asp, near, far);
+  return { vp: M4.mul(proj, view), e, near: L.flat ? -S3.cam.dist * 2 : near, far, ortho: L.flat };
+}
+const lightDir = () => { const L = S3.look, a = L.lightAz * D2R, e = L.lightEl * D2R; return [Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)]; };
+
+/* ================= drawing a frame ================= */
+function drawScene(t, cam, opts) {
+  const gl = R3.gl, L = S3.look, P = R3.P;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.viewport(0, 0, t.w, t.h);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [.5, .5, .5, 0]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.depthMask(true);
+  const Ld = lightDir(), objs = S3.objs.filter(o => o.visible);
+  const styleN = { soft: 0, toon: 1, flat: 2, wire: 0 }[L.style] ?? 0;
+  if (L.style !== 'wire') {
+    gl.useProgram(P.mesh.p); const u = P.mesh.u;
+    gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform3fv(u.uL, Ld); gl.uniform3fv(u.uCam, cam.e); gl.uniform1f(u.uAmb, L.amb); gl.uniform1f(u.uShine, L.shine); gl.uniform1i(u.uStyle, styleN); gl.uniform1i(u.uTex, 0);
+    objs.forEach((o, i) => {
+      const G = gpuOf(o); if (!G.n) return; const m = modelOf(o);
+      gl.uniformMatrix4fv(u.uM, false, m); gl.uniformMatrix3fv(u.uNM, false, M4.nrm(m)); gl.uniform3fv(u.uCol, hex3(o.color)); gl.uniform1f(u.uId, (S3.objs.indexOf(o) + 1) % 255);
+      const tx = texOf(o); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tx); gl.uniform1i(u.uHasTex, tx ? 1 : 0);
+      gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0);
+    });
+  }
+  // from here on only colour is written
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE]); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  if (opts.grid && L.grid) {
+    gl.useProgram(P.grid.p); gl.uniformMatrix4fv(P.grid.u.uVP, false, cam.vp); gl.uniform4fv(P.grid.u.uC, [.85, .75, .9, .22]); gl.uniform3fv(P.grid.u.uT, S3.cam.tgt);
+    gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, R3.grid); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, R3.gridN); gl.disableVertexAttribArray(0);
+  }
+  if (L.shadow && L.style !== 'wire') {
+    gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.EQUAL, 0, 255); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    gl.useProgram(P.shadow.p); const u = P.shadow.u; gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform3fv(u.uL, Ld); gl.uniform1f(u.uG, 0); gl.uniform4fv(u.uC, [.05, .02, .07, .28]);
+    for (const o of objs) { const G = gpuOf(o); if (!G.n) continue; gl.uniformMatrix4fv(u.uM, false, modelOf(o)); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
+    gl.disable(gl.STENCIL_TEST);
+  }
+  // lines: object edges (wire style / edges option / built shapes)
+  const lw = opts.scale || 1, res = [t.w / 2, t.h / 2];
+  const lines = (G, m, w, col) => { if (!G.nl) return; const u = P.line.u; gl.uniformMatrix4fv(u.uM, false, m); gl.uniform1f(u.uW, w); gl.uniform4fv(u.uC, col); gl.bindVertexArray(G.lines.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, G.nl); };
+  gl.useProgram(P.line.p); gl.uniformMatrix4fv(P.line.u.uVP, false, cam.vp); gl.uniform2fv(P.line.u.uRes, res);
+  const lc = hex3(L.outCol), wireCol = L.style === 'wire' ? [...hex3(L.outCol === '#1b1220' && !opts.export ? '#f3e9f1' : L.outCol), 1] : [...lc, .9];
+  for (const o of objs) {
+    const G = gpuOf(o), show = L.style === 'wire' || L.edges || o.kind === 'built' && (!G.faces || opts.editing === o);
+    if (!show) continue; const m = modelOf(o), w = Math.max(1, (L.style === 'wire' ? L.outW * .8 : L.outW * .6)) * lw;
+    const col = o.kind === 'built' && opts.editing === o ? [.82, .18, .53, 1] : wireCol;
+    if (L.hidden || L.style === 'wire') { gl.depthFunc(gl.GREATER); lines(G, m, w * .8, [col[0], col[1], col[2], .28]); gl.depthFunc(gl.LEQUAL); }
+    lines(G, m, w, col);
+  }
+  // build points
+  if (opts.editing && S3.mode === 'build') {
+    const o = opts.editing, pts = o.params.pts; if (pts.length) {
+      const d = new Float32Array(pts.length * 6); pts.forEach((p, i) => { d.set(p, i * 6); d.set(i === S3.bsel ? [.82, .18, .53] : [.24, .16, .28], i * 6 + 3); });
+      if (!R3.dotVao) { R3.dotVao = gl.createVertexArray(); R3.dotB = gl.createBuffer(); gl.bindVertexArray(R3.dotVao); gl.bindBuffer(gl.ARRAY_BUFFER, R3.dbuf); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, R3.dotB); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribDivisor(0, 1); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 24, 12); gl.vertexAttribDivisor(2, 1); }
+      gl.bindVertexArray(R3.dotVao); gl.bindBuffer(gl.ARRAY_BUFFER, R3.dotB); gl.bufferData(gl.ARRAY_BUFFER, d, gl.DYNAMIC_DRAW);
+      gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uVP, false, cam.vp); gl.uniformMatrix4fv(P.dot.u.uM, false, modelOf(o)); gl.uniform2fv(P.dot.u.uRes, res); gl.uniform1f(P.dot.u.uW, 9 * lw);
+      gl.disable(gl.DEPTH_TEST); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, pts.length); gl.enable(gl.DEPTH_TEST);
+    }
+  }
+  gl.bindVertexArray(null); gl.depthMask(true); gl.disable(gl.BLEND);
+}
+function composite(t, cam, ss, opts) {
+  const gl = R3.gl, L = S3.look, P = R3.P.comp, u = P.u;
+  gl.useProgram(P.p);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.col); gl.uniform1i(u.uCol, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t.nrm); gl.uniform1i(u.uNrm, 1);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, t.dep); gl.uniform1i(u.uDep, 2);
+  gl.uniform1i(u.uSS, ss); gl.uniform1f(u.uT, Math.max(1, Math.round(L.outW * (opts.scale || 1) * ss / 2))); gl.uniform1f(u.uNear, cam.near); gl.uniform1f(u.uFar, cam.far);
+  gl.uniform1i(u.uOrtho, cam.ortho ? 1 : 0); gl.uniform1i(u.uOutline, L.outline && L.style !== 'wire' ? 1 : 0); gl.uniform1i(u.uExport, opts.export ? 1 : 0);
+  gl.uniform3fv(u.uLineCol, hex3(L.outCol)); gl.uniform3fv(u.uBg, opts.bg || [0, 0, 0]); gl.uniform3fv(u.uSelCol, [.82, .18, .53]);
+  const so = selObj(); gl.uniform1f(u.uSel, !opts.export && so && S3.mode !== 'paint' && S3.mode !== 'erase' ? (S3.objs.indexOf(so) + 1) % 255 : 0);
+  gl.uniform2fv(u.uOff, opts.off || [0, 0]);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+  gl.activeTexture(gl.TEXTURE0);
+}
+
+/* ================= workspace UI ================= */
+const css = document.createElement('style');
+css.textContent = `
+#v3d{position:fixed;inset:0;z-index:55;background:#151017;display:grid;grid-template-rows:auto minmax(0,1fr);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#v3d header{display:flex;align-items:center;gap:6px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#v3d header h2{margin:0 8px 0 4px;font-size:17px;font-weight:600}
+#v3d .modes{display:flex;gap:2px;background:#0004;border-radius:10px;padding:3px}
+#v3d .modes button{padding:7px 11px;border-radius:8px;color:var(--mute);display:flex;align-items:center;gap:6px}
+#v3d .modes button.on{background:var(--acc);color:#fff}
+#v3d .modes svg{width:18px;height:18px}
+#v3d .sp{flex:1}
+#v3d .hb{padding:7px 11px;border-radius:8px;color:var(--ink);background:var(--panel2)}
+#v3d .hb:disabled{opacity:.4}
+#v3d .pri{background:var(--acc);color:#fff;font-weight:600}
+#v3d .body{display:grid;grid-template-columns:86px minmax(0,1fr) 300px;min-height:0}
+#v3d .adds{display:flex;flex-direction:column;gap:4px;padding:8px 6px;overflow-y:auto;background:var(--panel);border-right:1px solid var(--line);touch-action:pan-y}
+#v3d .adds button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 2px;border-radius:10px;color:var(--mute);font-size:11.5px}
+#v3d .adds button:hover{background:var(--panel2);color:var(--ink)}
+#v3d .adds svg{width:30px;height:30px;stroke-width:1.4}
+#v3d .adds h4{margin:4px 0 2px;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#7d6a7a;text-align:center;font-weight:600}
+#v3d .view{position:relative;min-width:0;min-height:0;overflow:hidden}
+#v3d .view canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#v3d .view canvas.giz{pointer-events:none}
+#v3d .view .frame{position:absolute;pointer-events:none;box-shadow:0 0 0 9999px #0006;outline:1px dashed #ffffff55;border-radius:2px}
+#v3d .tip{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);padding:7px 14px;border-radius:18px;background:#000b;color:#e9dfe9;font-size:13px;pointer-events:none;max-width:92%;text-align:center}
+#v3d .side{background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:10px 12px 30px;touch-action:pan-y}
+#v3d .side h3{margin:14px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);font-weight:600}
+#v3d .side h3:first-child{margin-top:2px}
+#v3d .objs{display:flex;flex-direction:column;gap:3px}
+#v3d .ob{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:9px;background:var(--panel2);text-align:left}
+#v3d .ob.on{outline:2px solid var(--acc)}
+#v3d .ob .sw{width:16px;height:16px;border-radius:50%;flex:none;border:1px solid #fff3}
+#v3d .ob span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#v3d .ob .eye{opacity:.7;padding:0 4px}
+#v3d .row{display:grid;grid-template-columns:78px 1fr 44px;align-items:center;gap:8px;margin:6px 0;font-size:13px}
+#v3d .row input[type=range]{width:100%}
+#v3d .row output{text-align:right;color:var(--mute);font-variant-numeric:tabular-nums}
+#v3d .row2{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+#v3d .row2 .hb{font-size:13px;padding:6px 10px}
+#v3d .seg3{display:flex;background:#0004;border-radius:9px;padding:2px;gap:2px;margin:6px 0;flex-wrap:wrap}
+#v3d .seg3 button{flex:1;padding:6px 6px;border-radius:7px;color:var(--mute);font-size:13px;white-space:nowrap}
+#v3d .seg3 button.on{background:var(--panel2);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+#v3d .chk{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:13px}
+#v3d input[type=color]{width:38px;height:28px;border:0;background:none;padding:0}
+#v3d .hint{font-size:12.5px;color:var(--mute);margin:6px 0}
+@media (max-width:900px){#v3d .body{grid-template-columns:70px minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(150px,38%)}#v3d .side{grid-column:1/-1;border-left:0;border-top:1px solid var(--line)}#v3d .modes button span{display:none}#v3d header h2{display:none}}
+`;
+document.head.appendChild(css);
+const SV = (d) => `<svg class="i" viewBox="0 0 32 32">${d}</svg>`;
+const ADD_ICONS = {
+  cube: SV('<path d="M16 4 27 10v12L16 28 5 22V10z"/><path d="M5 10l11 6 11-6M16 16v12"/>'),
+  sphere: SV('<circle cx="16" cy="16" r="11"/><ellipse cx="16" cy="16" rx="11" ry="4"/><path d="M16 5c-5 5-5 17 0 22" stroke-opacity=".5"/>'),
+  cylinder: SV('<ellipse cx="16" cy="8" rx="9" ry="3.5"/><path d="M7 8v16c0 2 4 3.5 9 3.5s9-1.5 9-3.5V8"/>'),
+  cone: SV('<path d="M16 4 7 24c0 2 4 3.5 9 3.5s9-1.5 9-3.5z"/><path d="M7 24c0-2 4-3.5 9-3.5s9 1.5 9 3.5" stroke-opacity=".5"/>'),
+  torus: SV('<ellipse cx="16" cy="16" rx="12" ry="7"/><ellipse cx="16" cy="15" rx="5" ry="2.2"/>'),
+  pyramid: SV('<path d="M16 4 4 24l12 4 12-4z"/><path d="M16 4v24"/>'),
+  plane: SV('<path d="M3 20 14 13h15L18 20z"/>'),
+};
+const MODE_IC = {
+  view: '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12c3-6 15-6 18 0M3 12c3 6 15 6 18 0"/></svg>',
+  move: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3 9 6m3-3 3 3M12 21l-3-3m3 3 3-3M3 12l3-3m-3 3 3 3M21 12l-3-3m3 3-3 3"/></svg>',
+  turn: '<svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v5h-5"/></svg>',
+  size: '<svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 15l6-6M11 9h4v4"/></svg>',
+  paint: '<svg class="i" viewBox="0 0 24 24"><path d="M14 4l6 6-8 8H6v-6z"/><path d="M12 6l6 6"/></svg>',
+  erase: '<svg class="i" viewBox="0 0 24 24"><path d="m7 21-4-4L15 5l6 6-10 10z"/><path d="M7 21h14"/></svg>',
+  build: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="16" r="2"/><path d="M6.2 16.4 11 6.8M13 6.8l5 7.4M7 18l10-1.6"/></svg>',
+};
+const MODES = [['view', 'View'], ['move', 'Move'], ['turn', 'Turn'], ['size', 'Size'], ['paint', 'Paint'], ['erase', 'Erase'], ['build', 'Build']];
+const TIPS = {
+  view: 'Drag to orbit · two fingers or right-drag to pan · pinch or scroll to zoom · tap a shape to select it, then drag its arrows to move it',
+  move: 'Drag an arrow to move along X (left/right), Y (up/down) or Z (front/back) · hold Shift for fine steps · or drag the shape itself across the floor',
+  turn: 'Drag a shape to turn it · sideways spins, up/down tips it over',
+  size: 'Drag up to grow, down to shrink · stretch one direction with the sliders',
+  paint: 'Paint right onto the shapes with your current Vela brush and color · fingers orbit when Pencil-only is on',
+  erase: 'Erase paint from the shapes',
+  build: 'Tap the floor to place points · each new point joins the last one · tap a point to join a line to it · tap the selected point again to stop · closed loops become faces',
+};
+
+let root = null, gl = null, canvas = null, tgt = null, needs = true, raf = 0, hist = [], redo = [], openedFrom = null;
+const req = () => { needs = true; if (!raf && root) raf = requestAnimationFrame(frame); };
+V.req3d = req;
+function frame() {
+  raf = 0; if (!root || !needs) return; needs = false;
+  const r = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2), w = Math.max(2, Math.round(r.width * dpr)), h = Math.max(2, Math.round(r.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ss = dpr >= 2 || w * h > 3e6 ? 1 : 2;
+  if (!tgt || tgt.w !== w * ss || tgt.h !== h * ss) { freeTarget(tgt); tgt = makeTarget(w * ss, h * ss); }
+  const cam = camVP(w, h), so = selObj();
+  drawScene(tgt, cam, { grid: true, scale: dpr * ss, editing: S3.mode === 'build' ? so : null });
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+  composite(tgt, cam, ss, { bg: [.085, .063, .094], scale: dpr });
+  placeFrame(); drawGizmo();
+}
+/* the dashed frame = what lands on the canvas */
+const frameRect = () => { const r = canvas.getBoundingClientRect(), d = V.doc, asp = d.w / d.h, m = .9; let fw = r.width * m, fh = fw / asp; if (fh > r.height * m) { fh = r.height * m; fw = fh * asp; } return { x: (r.width - fw) / 2, y: (r.height - fh) / 2, w: fw, h: fh, frac: fh / r.height }; };
+const placeFrame = () => { const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
+
+/* ---------- history (inside the 3D workspace) ---------- */
+const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
+let pendingBefore = null;
+const begin = () => { if (!pendingBefore) pendingBefore = { s: snapState(), sel: S3.sel && S3.sel.id }; };
+const commit = () => {
+  if (!pendingBefore) return; const before = pendingBefore; pendingBefore = null; const after = { s: snapState(), sel: S3.sel && S3.sel.id };
+  if (before.s === after.s) return;
+  hist.push({ undo: () => restore(before), redo: () => restore(after) }); if (hist.length > 60) hist.shift(); redo = []; syncHist();
+};
+const change = (fn) => { begin(); fn(); commit(); panel(); req(); };
+function restore(st) {
+  const arr = JSON.parse(st.s), old = ALL;
+  S3.objs = arr.map(a => { const o = old.get(a.id); if (o) { const geoSame = JSON.stringify(o.params) === JSON.stringify(a.params) && o.kind === a.kind; Object.assign(o, a); if (!geoSame) o._ver++; return o; } return Object.assign({ tex: null, _ver: 1 }, a); });
+  for (const o of S3.objs) ALL.set(o.id, o);
+  S3.sel = S3.objs.find(o => o.id === st.sel) || null; S3.bsel = -1; panel(); req();
+}
+const syncHist = () => { if (!root) return; $('[data-h=undo]', root).disabled = !hist.length; $('[data-h=redo]', root).disabled = !redo.length; };
+const undo = () => { const h = hist.pop(); if (!h) return; h.undo(); redo.push(h); syncHist(); };
+const redoF = () => { const h = redo.pop(); if (!h) return; h.redo(); hist.push(h); syncHist(); };
+
+/* ---------- open / close ---------- */
+V.open3D = (opts = {}) => {
+  if (root) { if (opts.add) addFrom(opts.add); return; }
+  if (V.float) V.applyFloat();
+  root = document.createElement('div'); root.id = 'v3d';
+  root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
+    <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
+    <button class="hb" data-h="guide" title="Put the picture on a faded layer to draw over">Place as guide</button><button class="hb pri" data-h="place" title="Put the picture on a new layer">Place on canvas</button><button class="hb" data-h="done">Done</button></header>
+    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
+    <div class="view"><canvas></canvas><canvas class="giz"></canvas><div class="frame"></div><div class="tip"></div></div><div class="side"></div></div>`;
+  document.body.appendChild(root);
+  canvas = $('canvas', root);
+  try { gl = R3.gl && R3.canvas === canvas ? R3.gl : glInit(canvas); R3.canvas = canvas; } catch (e) { console.error(e); gl = null; }
+  if (!gl) { root.remove(); root = null; V.modal(`<h2>3D isn't available</h2><p>This device or browser can't run 3D graphics (WebGL 2). Try updating it.</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal); return; }
+  // GPU objects belong to the old context
+  for (const o of S3.objs) { o._gpu = null; o._gtex = null; } tgt = null; R3.dotVao = null; R3.pick = null;
+  $$('[data-m]', root).forEach(b => b.onclick = () => setMode(b.dataset.m));
+  $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : {}); if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
+  $('[data-h=undo]', root).onclick = undo; $('[data-h=redo]', root).onclick = redoF;
+  $('[data-h=done]', root).onclick = close3D;
+  $('[data-h=place]', root).onclick = () => place(false);
+  $('[data-h=guide]', root).onclick = () => place(true);
+  hist = []; redo = []; syncHist();
+  bindView();
+  if (!S3.objs.length && !opts.add) { addObj('cube'); }
+  if (opts.add) addFrom(opts.add);
+  setMode(opts.add ? 'view' : (S3.mode === 'build' && selObj()?.kind !== 'built' ? 'view' : S3.mode));
+  addEventListener('resize', req); addEventListener('keydown', onKey, true);
+  req();
+};
+function close3D() {
+  if (!root) return; endPaint();
+  removeEventListener('resize', req); removeEventListener('keydown', onKey, true);
+  for (const o of S3.objs) { o._gpu = null; o._gtex = null; }
+  const lose = gl && gl.getExtension('WEBGL_lose_context'); freeTarget(tgt); tgt = null; R3.pick = null; if (lose) lose.loseContext();
+  R3.gl = null; gl = null; root.remove(); root = null; canvas = null; V.emit('hist'); V.req();
+}
+V.close3D = close3D;
+function addFrom(a) {
+  let o; change(() => { o = addObj(a.kind, a.params, a.name ? { name: a.name } : null); if (a.color) o.color = a.color; o.pos[1] = a.kind === 'lathe' ? 0 : .5 * (a.h || 1); });
+  S3.cam.tgt = [o.pos[0], .5, o.pos[2]]; S3.cam.dist = Math.max(2.6, Math.min(S3.cam.dist, 4.2)); req();
+}
+function setMode(m, silent) {
+  endPaint(); S3.mode = m;
+  if (m === 'build') { const o = selObj(); if (!o || o.kind !== 'built') { begin(); addObj('built', { pts: [], edges: [] }); commit(); S3.bsel = -1; } }
+  $$('[data-m]', root).forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  $('.tip', root).textContent = TIPS[m]; panel(); req();
+}
+function onKey(e) {
+  if (!root || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z') { e.preventDefault(); e.stopPropagation(); e.shiftKey ? redoF() : undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); e.stopPropagation(); redoF(); return; }
+  if ((k === 'delete' || k === 'backspace') && !mod) { e.preventDefault(); e.stopPropagation(); if (S3.mode === 'build' && S3.bsel >= 0) delPoint(); else delObj(); return; }
+  if (k === 'escape') { e.preventDefault(); e.stopPropagation(); if (S3.mode === 'build' && S3.bsel >= 0) { S3.bsel = -1; req(); } else close3D(); return; }
+  e.stopPropagation(); // keep Vela's own shortcuts out of the 3D view
+}
+
+/* ---------- side panel ---------- */
+const row = (lab, key, min, max, step, val, unit = '') => `<label class="row"><span>${lab}</span><input type="range" data-r="${key}" min="${min}" max="${max}" step="${step}" value="${val}"><output>${(+val).toFixed(step < 1 ? (step < .1 ? 2 : 1) : 0)}${unit}</output></label>`;
+const seg3 = (name, val, opts) => `<div class="seg3" data-s="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(v) === String(val) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+function panel() {
+  if (!root) return; const sd = $('.side', root), o = selObj(), L = S3.look, m = S3.mode;
+  const keepScroll = sd.scrollTop;
+  let h = `<h3>Shapes</h3><div class="objs">${S3.objs.map(x => `<button class="ob ${x === o ? 'on' : ''}" data-o="${x.id}"><i class="sw" style="background:${x.color}"></i><span>${esc(x.name)}</span><b class="eye" data-vis="${x.id}" title="Show / hide">${x.visible ? '👁' : '–'}</b></button>`).join('') || '<p class="hint">Add a shape from the left.</p>'}</div>`;
+  if (m === 'paint' || m === 'erase') {
+    const b = V.curBrush ? V.brushById(V.toolBrush.brush) : null;
+    h += `<h3>${m === 'paint' ? 'Paint' : 'Erase'}</h3><p class="hint">Brush: <b>${esc(b ? b.name : '')}</b> (change it in Vela's brush library).</p>
+    ${row('Size', 'bsize', 1, 300, 1, b ? Math.min(300, Math.round(b.size)) : 20, 'px')}${row('Opacity', 'bop', .05, 1, .05, b ? b.opacity : 1)}
+    <div class="row2"><input type="color" data-k="pcolor" value="${V.color}" title="Paint color"><span class="hint" style="margin:0;align-self:center">Paint color</span></div>
+    ${o ? `<div class="row2"><button class="hb" data-a="fillPaint">Fill shape with color</button><button class="hb" data-a="clearPaint">Clear paint</button></div>` : ''}`;
+  }
+  if (m === 'build') {
+    const pts = o && o.kind === 'built' ? o.params.pts : [];
+    h += `<h3>Build</h3><p class="hint">${pts.length} points · ${o && o.kind === 'built' ? o.params.edges.length : 0} lines · ${o && o._gpu && o._gpu.faces || 0} faces</p>
+    ${row('Floor height', 'buildH', -2, 4, .05, S3.buildH)}
+    <label class="chk"><input type="checkbox" data-k="snap" ${S3.snap ? 'checked' : ''}> Snap to grid</label>
+    ${S3.bsel >= 0 && pts[S3.bsel] ? `${row('Point height', 'ph', -2, 4, .05, pts[S3.bsel][1])}<div class="row2"><button class="hb" data-a="delPoint">Delete point</button><button class="hb" data-a="stopChain">Stop line</button></div>` : ''}
+    <div class="row2"><button class="hb" data-a="newBuilt">Start a new shape</button>${pts.length ? '<button class="hb" data-a="clearBuilt">Clear points</button>' : ''}</div>
+    <p class="hint">Tip: raise <b>Floor height</b> to place points higher up, like building a second floor.</p>`;
+  }
+  if (m === 'move') h += `<h3>Move</h3>${seg3('moveAxis', S3.moveAxis, [['ground', 'On the floor'], ['up', 'Up / down']])}`;
+  if (o) {
+    h += `<h3>${esc(o.name)}</h3><div class="row2"><input type="color" data-k="ocolor" value="${o.color}" title="Shape color"><button class="hb" data-a="rename">Rename</button><button class="hb" data-a="dup">Duplicate</button><button class="hb" data-a="del">Delete</button></div>
+    ${row('Width', 's0', .05, 6, .05, o.scl[0])}${row('Height', 's1', .05, 6, .05, o.scl[1])}${row('Depth', 's2', .05, 6, .05, o.scl[2])}
+    ${row('Spin', 'r1', -180, 180, 1, o.rot[1], '°')}${row('Tip', 'r0', -180, 180, 1, o.rot[0], '°')}${row('Roll', 'r2', -180, 180, 1, o.rot[2], '°')}
+    ${o.kind === 'extrude' ? row('Thickness', 'depth', .02, 3, .01, o.params.depth) : ''}
+    <div class="row2"><button class="hb" data-a="ground">Sit on floor</button><button class="hb" data-a="resetXf">Reset turn &amp; size</button></div>`;
+  }
+  h += `<h3>Look</h3>${seg3('style', L.style, [['soft', 'Soft'], ['toon', 'Toon'], ['flat', 'Flat'], ['wire', 'Wire']])}
+    <label class="chk"><input type="checkbox" data-k="outline" ${L.outline ? 'checked' : ''}> Ink outline</label>
+    ${row('Line width', 'outW', 1, 10, .5, L.outW, 'px')}
+    <div class="row2"><input type="color" data-k="outCol" value="${L.outCol}"><span class="hint" style="margin:0;align-self:center">Line color</span></div>
+    <label class="chk"><input type="checkbox" data-k="edges" ${L.edges ? 'checked' : ''}> Show edges</label>
+    <label class="chk"><input type="checkbox" data-k="hidden" ${L.hidden ? 'checked' : ''}> Show hidden lines (construction)</label>
+    <label class="chk"><input type="checkbox" data-k="shadow" ${L.shadow ? 'checked' : ''}> Shadow on the floor</label>
+    <h3>Light</h3>${row('Direction', 'lightAz', -180, 180, 1, L.lightAz, '°')}${row('Height', 'lightEl', 5, 90, 1, L.lightEl, '°')}${row('Fill light', 'amb', 0, 1, .05, L.amb)}${row('Shine', 'shine', 0, 1, .05, L.shine)}
+    <h3>Camera</h3>${row('Lens', 'lens', 10, 100, 1, L.lens, '°')}
+    <label class="chk"><input type="checkbox" data-k="flat" ${L.flat ? 'checked' : ''}> Flat view (no perspective)</label>
+    <label class="chk"><input type="checkbox" data-k="grid" ${L.grid ? 'checked' : ''}> Floor grid</label>
+    <label class="chk"><input type="checkbox" data-k="frame" ${L.frame ? 'checked' : ''}> Show canvas frame</label>
+    <div class="row2"><button class="hb" data-a="front">Front</button><button class="hb" data-a="side">Side</button><button class="hb" data-a="top">Top</button><button class="hb" data-a="threeq">¾ view</button></div>`;
+  sd.innerHTML = h; sd.scrollTop = keepScroll;
+  $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; S3.sel = S3.objs.find(x => x.id === +b.dataset.o); S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
+  $$('[data-vis]', sd).forEach(b => b.onclick = () => { const x = S3.objs.find(q => q.id === +b.dataset.vis); change(() => x.visible = !x.visible); });
+  $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else L[n] = v; panel(); req(); });
+  $$('[data-r]', sd).forEach(i => {
+    const out = i.nextElementSibling, k = i.dataset.r;
+    i.oninput = () => {
+      const v = +i.value; out.textContent = v.toFixed(+i.step < 1 ? (+i.step < .1 ? 2 : 1) : 0) + (out.textContent.match(/[°px]+$/) || [''])[0];
+      const so = selObj();
+      if (k in L) L[k] = v;
+      else if (k === 'buildH') S3.buildH = v;
+      else if (k === 'bsize' || k === 'bop') { const b = V.brushById(V.toolBrush.brush); if (b) { b[k === 'bsize' ? 'size' : 'opacity'] = v; V.ui && V.ui.syncSliders && V.ui.syncSliders(); } }
+      else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
+      req();
+    };
+    i.onchange = () => { commit(); if (k === 'ph') panel(); };
+  });
+  $$('[data-k]', sd).forEach(i => {
+    const k = i.dataset.k;
+    if (i.type === 'checkbox') i.onchange = () => { if (k === 'snap') S3.snap = i.checked; else L[k] = i.checked; panel(); req(); };
+    else i.oninput = () => { const so = selObj(); if (k === 'ocolor' && so) { begin(); so.color = i.value; } else if (k === 'pcolor') { if (V.setColor) V.setColor(i.value); else V.color = i.value; } else if (k === 'outCol') L.outCol = i.value; req(); };
+    if (i.type === 'color') i.onchange = () => { commit(); panel(); };
+  });
+  $$('[data-a]', sd).forEach(b => b.onclick = () => ACTS[b.dataset.a]());
+}
+const delObj = () => { const o = selObj(); if (!o) return; change(() => { S3.objs.splice(S3.objs.indexOf(o), 1); S3.sel = S3.objs[S3.objs.length - 1] || null; }); };
+const delPoint = () => {
+  const o = selObj(); if (!o || o.kind !== 'built' || S3.bsel < 0) return; const i = S3.bsel;
+  change(() => { const P = o.params; P.pts.splice(i, 1); P.edges = P.edges.filter(([a, b]) => a !== i && b !== i).map(([a, b]) => [a > i ? a - 1 : a, b > i ? b - 1 : b]); o._ver++; S3.bsel = -1; });
+};
+const VIEWS = { front: [0, 8], side: [90, 8], top: [0, 89], threeq: [35, 22] };
+const ACTS = {
+  del: delObj, delPoint,
+  dup: () => { const o = selObj(); if (!o) return; change(() => { const c = addObj(o.kind, JSON.parse(JSON.stringify(o.params)), { name: o.name + ' copy', pos: [o.pos[0] + .5, o.pos[1], o.pos[2] + .5], rot: o.rot.slice(), scl: o.scl.slice(), color: o.color }); if (o.tex) { c.tex = mk(o.tex.width, o.tex.height); cx(c.tex).drawImage(o.tex, 0, 0); } }); },
+  rename: () => { const o = selObj(); if (!o) return; const n = prompt('Name this shape', o.name); if (n && n.trim()) change(() => o.name = n.trim().slice(0, 40)); },
+  ground: () => { const o = selObj(); if (!o) return; change(() => { const G = gpuOf(o), m = modelOf(o); let lo = 1e9; for (let i = 0; i < G.pos.length; i += 3) lo = Math.min(lo, M4.pt(m, [G.pos[i], G.pos[i + 1], G.pos[i + 2]])[1]); o.pos[1] -= lo; }); },
+  resetXf: () => { const o = selObj(); if (!o) return; change(() => { o.rot = [0, 0, 0]; o.scl = [1, 1, 1]; }); },
+  fillPaint: () => { const o = selObj(); if (!o) return; paintOp(o, (g, s) => { g.fillStyle = V.color; g.fillRect(0, 0, s, s); }); },
+  clearPaint: () => { const o = selObj(); if (!o || !o.tex) return; paintOp(o, (g, s) => g.clearRect(0, 0, s, s)); },
+  newBuilt: () => { change(() => { addObj('built', { pts: [], edges: [] }); S3.bsel = -1; }); },
+  clearBuilt: () => { const o = selObj(); if (!o || o.kind !== 'built') return; change(() => { o.params = { pts: [], edges: [] }; o._ver++; S3.bsel = -1; }); },
+  stopChain: () => { S3.bsel = -1; panel(); req(); },
+  ...Object.fromEntries(Object.entries(VIEWS).map(([k, [y, p]]) => [k, () => { S3.cam.yaw = y; S3.cam.pitch = p; req(); }])),
+};
+const ensureTex = (o) => { if (!o.tex) { o.tex = mk(S3.texSize, S3.texSize); } return o.tex; };
+function paintOp(o, fn) {
+  const t = ensureTex(o), g = cx(t), s = t.width, before = g.getImageData(0, 0, s, s);
+  fn(g, s); const after = g.getImageData(0, 0, s, s); o._dirty = true;
+  hist.push({ undo: () => { cx(o.tex = o.tex || ensureTex(o)).putImageData(before, 0, 0); o._dirty = true; req(); }, redo: () => { cx(o.tex).putImageData(after, 0, 0); o._dirty = true; req(); } }); redo = []; syncHist(); req();
+}
+
+/* ---------- picking ---------- */
+function pickTarget() {
+  const w = canvas.width, h = canvas.height;
+  if (R3.pick && R3.pick.w === w && R3.pick.h === h) return R3.pick;
+  if (R3.pick) { gl.deleteTexture(R3.pick.uv); gl.deleteTexture(R3.pick.id); gl.deleteRenderbuffer(R3.pick.rb); gl.deleteFramebuffer(R3.pick.fb); }
+  const p = { w, h, uv: tex(gl, w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST), id: tex(gl, w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST), rb: gl.createRenderbuffer(), fb: gl.createFramebuffer() };
+  gl.bindRenderbuffer(gl.RENDERBUFFER, p.rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, p.fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p.uv, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, p.id, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, p.rb);
+  return R3.pick = p;
+}
+/* what is under these canvas pixels: [{obj, u, v}] */
+function pickAt(pts) {
+  const p = pickTarget(), w = canvas.width, h = canvas.height, cam = camVP(w, h);
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  const sx = clamp(Math.floor(x0), 0, w - 1), sy = clamp(h - 1 - Math.floor(y1), 0, h - 1), sw = clamp(Math.floor(x1) - sx + 1, 1, w - sx), sh = clamp(Math.floor(y1) - Math.floor(y0) + 1, 1, h - sy);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, p.fb); gl.viewport(0, 0, w, h); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.enable(gl.SCISSOR_TEST); gl.scissor(sx, sy, sw, sh);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]); gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.depthMask(true);
+  {
+    gl.useProgram(R3.P.pick.p); const u = R3.P.pick.u; gl.uniformMatrix4fv(u.uVP, false, cam.vp);
+    S3.objs.forEach((o, i) => { if (!o.visible) return; const G = gpuOf(o); if (!G.n) return; const m = modelOf(o); gl.uniformMatrix4fv(u.uM, false, m); if (u.uNM) gl.uniformMatrix3fv(u.uNM, false, M4.nrm(m)); gl.uniform1f(u.uId, i + 1); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); });
+    gl.bindVertexArray(null);
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  const out = [], px = new Uint8Array(4);
+  for (const [x, y] of pts) {
+    const X = clamp(Math.floor(x), 0, w - 1), Y = clamp(h - 1 - Math.floor(y), 0, h - 1);
+    gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(X, Y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const id = px[0];
+    if (!id) { out.push(null); continue; }
+    gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(X, Y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    out.push({ obj: S3.objs[id - 1], u: (px[0] * 256 + px[1]) / 65535, v: (px[2] * 256 + px[3]) / 65535 });
+  }
+  gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  return out;
+}
+/* ray from canvas pixel */
+function ray(x, y) {
+  const w = canvas.width, h = canvas.height, cam = camVP(w, h), inv = M4.inv(cam.vp), nx = x / w * 2 - 1, ny = 1 - y / h * 2;
+  const a = M4.pt(inv, [nx, ny, -1]), b = M4.pt(inv, [nx, ny, 1]); return { o: a.slice(0, 3), d: unit(sub(b.slice(0, 3), a.slice(0, 3))) };
+}
+const hitPlaneY = (r, y) => { if (Math.abs(r.d[1]) < 1e-6) return null; const t = (y - r.o[1]) / r.d[1]; return t > 0 ? [r.o[0] + r.d[0] * t, y, r.o[2] + r.d[2] * t] : null; };
+const toScreen = (p, m) => { const w = canvas.width, h = canvas.height, cam = camVP(w, h), q = M4.pt(M4.mul(cam.vp, m), p); return [(q[0] + 1) / 2 * w, (1 - q[1]) / 2 * h, q[3]]; };
+
+/* ---------- painting on shapes ---------- */
+let P3 = null; // active paint stroke
+function endPaint() {
+  if (!P3) return; const s = P3; P3 = null;
+  for (const st of s.strokes.values()) { try { st.st.end(); } catch { } flushStroke(st); }
+  for (const st of s.strokes.values()) {
+    const o = st.o, b = st.bbox; if (b.x1 < b.x0) continue;
+    const x = Math.max(0, Math.floor(b.x0)), y = Math.max(0, Math.floor(b.y0)), w = Math.min(o.tex.width, Math.ceil(b.x1)) - x, h = Math.min(o.tex.height, Math.ceil(b.y1)) - y; if (w <= 0 || h <= 0) continue;
+    const before = cx(st.base).getImageData(x, y, w, h), after = cx(o.tex).getImageData(x, y, w, h);
+    hist.push({ undo: () => { cx(o.tex).putImageData(before, x, y); o._dirty = true; req(); }, redo: () => { cx(o.tex).putImageData(after, x, y); o._dirty = true; req(); } });
+  }
+  redo = []; syncHist(); req();
+}
+function flushStroke(st) {
+  const o = st.o, d = st.dirty; if (!d) return; st.dirty = null;
+  const x = Math.max(0, Math.floor(d.x0) - 2), y = Math.max(0, Math.floor(d.y0) - 2), w = Math.min(o.tex.width, Math.ceil(d.x1) + 2) - x, h = Math.min(o.tex.height, Math.ceil(d.y1) + 2) - y; if (w <= 0 || h <= 0) return;
+  const g = cx(o.tex); g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.clearRect(x, y, w, h); g.drawImage(st.base, x, y, w, h, x, y, w, h); g.globalCompositeOperation = st.erase ? 'destination-out' : 'source-over'; g.globalAlpha = st.alpha; g.drawImage(st.buf, x, y, w, h, x, y, w, h); g.restore();
+  const r = { x, y, w, h }; o._dirty = o._dirty === true ? true : o._dirty ? union(o._dirty, r) : r;
+}
+const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
+function paintPoint(x, y, p, ev) {
+  const res = pickAt([[x, y], [x + 4, y]]), hit = res[0]; if (!hit) { if (P3) P3.cur = null; return; }
+  const o = hit.obj, t = ensureTex(o), S = t.width;
+  let k = P3.k; const h2 = res[1];
+  if (h2 && h2.obj === o) { const dd = Math.hypot((h2.u - hit.u) * S, (h2.v - hit.v) * S) / 4; if (dd > .02 && dd < 40) k = P3.k = P3.k ? P3.k * .7 + dd * .3 : dd; }
+  if (!k) k = P3.k = S / 600;
+  let st = P3.strokes.get(o.id);
+  if (!st) {
+    const base = mk(S, S); cx(base).drawImage(t, 0, 0);
+    const bb = V.brushById(V.toolBrush.brush), brush = Object.assign({}, bb, { taperEnd: 0 }), buf = mk(S, S);
+    st = { o, base, buf, erase: S3.mode === 'erase', alpha: S3.mode === 'erase' ? 1 : bb.opacity, bbox: { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }, dirty: null, last: null };
+    st.st = new V.Stroke(Object.assign({}, brush, { opacity: 1 }), { target: buf, color: V.color, mode: st.erase ? 'erase' : 'paint', scale: k });
+    st.size = bb.size; P3.strokes.set(o.id, st);
+  }
+  const X = hit.u * S, Y = hit.v * S;
+  // a jump across a texture seam starts a fresh line
+  if (st.last && (P3.cur !== o.id || Math.hypot(X - st.last[0], Y - st.last[1]) > S * .12)) { st.st.last = null; st.st.sm = null; }
+  st.st.scale = k; P3.cur = o.id;
+  st.st.add(X, Y, ev.pointerType === 'mouse' ? 1 : Math.max(.05, p || .5), performance.now(), 0, 0);
+  st.last = [X, Y];
+  const r = st.size * k * 1.2 + 4, b = st.bbox; b.x0 = Math.min(b.x0, X - r); b.y0 = Math.min(b.y0, Y - r); b.x1 = Math.max(b.x1, X + r); b.y1 = Math.max(b.y1, Y + r);
+  const d = st.dirty || (st.dirty = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }); d.x0 = Math.min(d.x0, X - r); d.y0 = Math.min(d.y0, Y - r); d.x1 = Math.max(d.x1, X + r); d.y1 = Math.max(d.y1, Y + r);
+  if (st.prevR) { d.x0 = Math.min(d.x0, st.prevR[0]); d.y0 = Math.min(d.y0, st.prevR[1]); d.x1 = Math.max(d.x1, st.prevR[2]); d.y1 = Math.max(d.y1, st.prevR[3]); }
+  st.prevR = [X - r, Y - r, X + r, Y + r];
+  flushStroke(st); req();
+}
+
+/* ---------- move arrows: drag one to slide the shape along that direction only ---------- */
+const AXES = [{ k: 'x', v: [1, 0, 0], c: '#ff5a6e', l: 'X' }, { k: 'y', v: [0, 1, 0], c: '#59d98e', l: 'Y' }, { k: 'z', v: [0, 0, 1], c: '#5aa8ff', l: 'Z' }];
+let gizHover = null;
+const gizOn = () => { const o = selObj(); return o && o.visible && (S3.mode === 'view' || S3.mode === 'move') ? o : null; };
+/* screen layout of the arrows, in device pixels of the 3D canvas */
+function gizmo() {
+  const o = gizOn(); if (!o) return null;
+  const w = canvas.width, h = canvas.height, cam = camVP(w, h), dpr = w / Math.max(1, canvas.getBoundingClientRect().width);
+  const sp = (q) => { const r = M4.pt(cam.vp, q); return [(r[0] + 1) / 2 * w, (1 - r[1]) / 2 * h, r[3]]; };
+  const c = sp(o.pos); if (c[2] <= 0) return null;
+  const len = 84 * dpr;
+  const arrows = AXES.map(a => {
+    const t = sp([o.pos[0] + a.v[0] * .25, o.pos[1] + a.v[1] * .25, o.pos[2] + a.v[2] * .25]);
+    let dx = t[0] - c[0], dy = t[1] - c[1]; const ppu = Math.hypot(dx, dy) / .25; // pixels per world unit along this axis
+    const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+    const k = Math.min(1, ppu * .25 / (14 * dpr)); // shrink an arrow pointing at the camera
+    return Object.assign({}, a, { x0: c[0] + dx * 14 * dpr * k, y0: c[1] + dy * 14 * dpr * k, x1: c[0] + dx * len * Math.max(.25, Math.min(1, ppu / (len * 1.2) + .55)), y1: c[1] + dy * len * Math.max(.25, Math.min(1, ppu / (len * 1.2) + .55)), dx, dy, ppu });
+  });
+  return { o, c, arrows, dpr };
+}
+function drawGizmo() {
+  const gc = $('.giz', root); if (!gc) return; if (gc.width !== canvas.width || gc.height !== canvas.height) { gc.width = canvas.width; gc.height = canvas.height; }
+  const g = gc.getContext('2d'); g.clearRect(0, 0, gc.width, gc.height);
+  const G = gizmo(); if (!G) return; const d = G.dpr;
+  // draw the arrows furthest from the viewer first
+  for (const a of G.arrows.slice().sort((p, q) => Math.hypot(p.x1 - p.x0, p.y1 - p.y0) - Math.hypot(q.x1 - q.x0, q.y1 - q.y0))) {
+    const on = gizHover === a.k, lw = (on ? 6 : 4.5) * d, hl = 15 * d;
+    g.lineCap = 'round'; g.strokeStyle = '#0009'; g.lineWidth = lw + 3 * d; g.beginPath(); g.moveTo(a.x0, a.y0); g.lineTo(a.x1, a.y1); g.stroke();
+    g.strokeStyle = on ? '#fff' : a.c; g.lineWidth = lw; g.beginPath(); g.moveTo(a.x0, a.y0); g.lineTo(a.x1 - a.dx * hl * .6, a.y1 - a.dy * hl * .6); g.stroke();
+    const px = -a.dy, py = a.dx; g.fillStyle = on ? '#fff' : a.c; g.strokeStyle = '#0009'; g.lineWidth = 1.5 * d;
+    g.beginPath(); g.moveTo(a.x1 + a.dx * 3 * d, a.y1 + a.dy * 3 * d); g.lineTo(a.x1 - a.dx * hl + px * hl * .55, a.y1 - a.dy * hl + py * hl * .55); g.lineTo(a.x1 - a.dx * hl - px * hl * .55, a.y1 - a.dy * hl - py * hl * .55); g.closePath(); g.fill(); g.stroke();
+    g.font = `600 ${12 * d}px Outfit, system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3 * d; g.strokeStyle = '#000b';
+    const lx = a.x1 + a.dx * 13 * d, ly = a.y1 + a.dy * 13 * d; g.strokeText(a.l, lx, ly); g.fillStyle = on ? '#fff' : a.c; g.fillText(a.l, lx, ly);
+  }
+  g.fillStyle = '#fff'; g.strokeStyle = '#000a'; g.lineWidth = 1.5 * d; g.beginPath(); g.arc(G.c[0], G.c[1], 4.5 * d, 0, 6.283); g.fill(); g.stroke();
+}
+/* which arrow is under this point (device px) */
+function gizHit(p) {
+  const G = gizmo(); if (!G) return null; let best = null, bd = 16 * G.dpr;
+  for (const a of G.arrows) {
+    const vx = a.x1 - a.x0, vy = a.y1 - a.y0, L2 = vx * vx + vy * vy || 1, t = clamp(((p.x - a.x0) * vx + (p.y - a.y0) * vy) / L2, 0, 1.15);
+    const d = Math.hypot(p.x - (a.x0 + vx * t), p.y - (a.y0 + vy * t)); if (d < bd) { bd = d; best = a; }
+  }
+  return best && { a: best, o: G.o };
+}
+
+/* ---------- pointer handling in the view ---------- */
+function bindView() {
+  const ptrs = new Map(); let act = null, gest = null;
+  const pos = (e) => { const r = canvas.getBoundingClientRect(), dpr = canvas.width / r.width; return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr, cx: e.clientX - r.left, cy: e.clientY - r.top }; };
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); S3.cam.dist = clamp(S3.cam.dist * Math.exp(e.deltaY * (e.ctrlKey ? .01 : .0015)), .3, 80); req(); }, { passive: false });
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); try { canvas.setPointerCapture(e.pointerId); } catch { }
+    ptrs.set(e.pointerId, pos(e));
+    if (ptrs.size === 2) { if (act && act.kind === 'paint') endPaint(); if (act && act.commit) commit(); act = null; const [a, b] = [...ptrs.values()]; gest = { d: Math.hypot(a.cx - b.cx, a.cy - b.cy), m: [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2], dist: S3.cam.dist }; return; }
+    if (ptrs.size > 2) return;
+    const p = pos(e), m = S3.mode;
+    if (e.button === 2 || e.button === 1) { act = { kind: 'pan', last: p }; return; }
+    const fingerNav = e.pointerType === 'touch' && V.prefs && V.prefs.pencilOnly;
+    if ((m === 'paint' || m === 'erase') && !fingerNav) {
+      const hit = pickAt([[p.x, p.y]])[0];
+      if (hit) { P3 = { strokes: new Map(), k: 0, cur: null }; act = { kind: 'paint' }; paintPoint(p.x, p.y, e.pressure, e); return; }
+      act = { kind: 'orbit', last: p }; return;
+    }
+    if (m === 'build') { buildDown(p, e); return; }
+    const gh = gizHit(p);
+    if (gh) { begin(); gizHover = gh.a.k; act = { kind: 'axis', o: gh.o, a: gh.a, start: p, last: p, pos0: gh.o.pos.slice(), commit: true }; req(); return; }
+    const hit = m === 'view' ? pickAt([[p.x, p.y]])[0] : pickAt([[p.x, p.y]])[0];
+    if (hit) {
+      if (S3.sel !== hit.obj) { S3.sel = hit.obj; S3.bsel = -1; panel(); req(); }
+      if (m === 'move' || m === 'turn' || m === 'size') { begin(); const o = hit.obj, r0 = ray(p.x, p.y); act = { kind: m, o, start: p, last: p, pos0: o.pos.slice(), rot0: o.rot.slice(), scl0: o.scl.slice(), plane: o.pos[1], grab: hitPlaneY(r0, o.pos[1]), commit: true }; return; }
+      act = { kind: 'orbit', last: p, tapSel: true }; return;
+    }
+    act = { kind: 'orbit', last: p, tap: p };
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!ptrs.has(e.pointerId)) { if (e.pointerType !== 'touch') { const h = gizHit(pos(e)), k = h ? h.a.k : null; if (k !== gizHover) { gizHover = k; canvas.style.cursor = k ? 'grab' : ''; req(); } } return; } const p = pos(e); ptrs.set(e.pointerId, p);
+    if (gest && ptrs.size >= 2) {
+      const [a, b] = [...ptrs.values()], d = Math.hypot(a.cx - b.cx, a.cy - b.cy), mm = [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2];
+      S3.cam.dist = clamp(gest.dist * gest.d / Math.max(10, d), .3, 80); panBy(mm[0] - gest.m[0], mm[1] - gest.m[1]); gest.m = mm; req(); return;
+    }
+    if (!act) return;
+    const evs = e.getCoalescedEvents && act.kind === 'paint' ? e.getCoalescedEvents() : [e];
+    if (act.kind === 'paint') { for (const c of evs) { const q = pos(c); paintPoint(q.x, q.y, c.pressure, c); } return; }
+    const dx = p.cx - act.last.cx, dy = p.cy - act.last.cy;
+    if (act.tap && Math.hypot(p.cx - act.tap.cx, p.cy - act.tap.cy) > 6) act.tap = null;
+    if (act.kind === 'orbit') { S3.cam.yaw -= dx * .4; S3.cam.pitch = clamp(S3.cam.pitch + dy * .4, -89, 89); act.tapSel = false; }
+    else if (act.kind === 'pan') panBy(dx, dy);
+    else if (act.kind === 'move') {
+      const o = act.o;
+      if (S3.moveAxis === 'up') { const sc = S3.cam.dist * .0035; o.pos[1] = Math.round((act.pos0[1] - (p.cy - act.start.cy) * sc) * (S3.snap ? 20 : 1000)) / (S3.snap ? 20 : 1000); }
+      else { const q = hitPlaneY(ray(p.x, p.y), act.plane); if (q && act.grab) { let nx = act.pos0[0] + q[0] - act.grab[0], nz = act.pos0[2] + q[2] - act.grab[2]; if (S3.snap) { nx = Math.round(nx * 8) / 8; nz = Math.round(nz * 8) / 8; } o.pos[0] = nx; o.pos[2] = nz; } }
+    }
+    else if (act.kind === 'turn') { const o = act.o; o.rot[1] = wrap(act.rot0[1] + (p.cx - act.start.cx) * .6); o.rot[0] = wrap(act.rot0[0] + (p.cy - act.start.cy) * .6); if (e.shiftKey) { o.rot[0] = Math.round(o.rot[0] / 15) * 15; o.rot[1] = Math.round(o.rot[1] / 15) * 15; } }
+    else if (act.kind === 'size') { const o = act.o, f = Math.exp(-(p.cy - act.start.cy) * .006); o.scl = act.scl0.map(s => clamp(s * f, .02, 50)); }
+    else if (act.kind === 'bdrag') buildDrag(p);
+    else if (act.kind === 'axis') { const a = act.a, o = act.o, t = ((p.x - act.start.x) * a.dx + (p.y - act.start.y) * a.dy) / Math.max(1e-3, a.ppu); const i = 'xyz'.indexOf(a.k); let v = act.pos0[i] + t; if (S3.snap && !e.shiftKey) v = Math.round(v * 8) / 8; o.pos[i] = v; }
+    act.last = p; req();
+  });
+  const up = (e) => {
+    if (!ptrs.has(e.pointerId)) return; ptrs.delete(e.pointerId);
+    if (gest) { if (ptrs.size < 2) gest = null; return; }
+    if (!act) return; const a = act; act = null;
+    if (a.kind === 'paint') { endPaint(); return; }
+    if (a.kind === 'bdrag') { buildUp(a); return; }
+    if (a.kind === 'axis') { gizHover = null; canvas.style.cursor = ''; req(); }
+    if (a.commit) { commit(); panel(); }
+    if (a.kind === 'orbit' && a.tap && S3.mode !== 'paint' && S3.mode !== 'erase') { S3.sel = null; panel(); req(); }
+  };
+  canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+  const panBy = (dx, dy) => { const c = S3.cam, y = c.yaw * D2R, p = c.pitch * D2R, s = c.dist * .0018; const rgt = [Math.cos(y), 0, -Math.sin(y)], upv = [-Math.sin(p) * Math.sin(y), Math.cos(p), -Math.sin(p) * Math.cos(y)]; for (let i = 0; i < 3; i++) c.tgt[i] += (-dx * rgt[i] + dy * upv[i]) * s; };
+  const wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
+  /* build mode */
+  const nearPoint = (p, o) => { const m = modelOf(o); let best = -1, bd = 22 * (canvas.width / canvas.getBoundingClientRect().width); o.params.pts.forEach((q, i) => { const s = toScreen(q, m); if (s[2] <= 0) return; const d = Math.hypot(s[0] - p.x, s[1] - p.y); if (d < bd) { bd = d; best = i; } }); return best; };
+  const floorPt = (p, o) => { const inv = M4.inv(modelOf(o)), w = hitPlaneY(ray(p.x, p.y), S3.buildH); if (!w) return null; const l = M4.pt(inv, w).slice(0, 3); if (S3.snap) { l[0] = Math.round(l[0] * 4) / 4; l[2] = Math.round(l[2] * 4) / 4; } l[1] = Math.round(l[1] * 1000) / 1000; return l; };
+  function buildDown(p, e) {
+    let o = selObj(); if (!o || o.kind !== 'built') { begin(); o = addObj('built', { pts: [], edges: [] }); commit(); }
+    const i = nearPoint(p, o);
+    begin();
+    act = { kind: 'bdrag', o, start: p, last: p, idx: i, moved: false, h0: i >= 0 ? o.params.pts[i][1] : 0 };
+  }
+  function buildDrag(p) {
+    const a = act; if (!a || a.idx < 0) { if (a && Math.hypot(p.cx - a.start.cx, p.cy - a.start.cy) > 6) { a.orbit = true; } if (a && a.orbit) { S3.cam.yaw -= (p.cx - a.last.cx) * .4; S3.cam.pitch = clamp(S3.cam.pitch + (p.cy - a.last.cy) * .4, -89, 89); } return; }
+    if (!a.moved && Math.hypot(p.cx - a.start.cx, p.cy - a.start.cy) < 6) return; a.moved = true;
+    const o = a.o, P = o.params.pts[a.idx];
+    { const m = modelOf(o), inv = M4.inv(m), w = hitPlaneY(ray(p.x, p.y), M4.pt(m, P)[1]); if (w) { let l = M4.pt(inv, w); if (S3.snap) { l[0] = Math.round(l[0] * 4) / 4; l[2] = Math.round(l[2] * 4) / 4; } P[0] = l[0]; P[2] = l[2]; } }
+    o._ver++; S3.bsel = a.idx;
+  }
+  function buildUp(a) {
+    const o = a.o, P = o.params;
+    if (a.orbit) { pendingBefore = null; return; }
+    if (a.moved) { commit(); panel(); req(); return; }
+    if (a.idx >= 0) { // tap on a point
+      if (S3.bsel === a.idx) S3.bsel = -1;
+      else if (S3.bsel >= 0 && P.pts[S3.bsel]) { const s = S3.bsel, t = a.idx; if (!P.edges.some(([x, y]) => x === s && y === t || x === t && y === s)) { P.edges.push([s, t]); o._ver++; } S3.bsel = t; }
+      else S3.bsel = a.idx;
+    } else { // tap on the floor: new point, joined to the last one
+      const l = floorPt(a.start, o); if (!l) { pendingBefore = null; return; }
+      P.pts.push(l); const ni = P.pts.length - 1; if (S3.bsel >= 0 && P.pts[S3.bsel]) P.edges.push([S3.bsel, ni]); S3.bsel = ni; o._ver++;
+    }
+    commit(); panel(); req();
+  }
+}
+
+/* ---------- placing the picture on the canvas ---------- */
+function renderTo(W, H, frac) {
+  const vs = H / (canvas.height * frac) * (canvas.width / Math.max(1, canvas.getBoundingClientRect().width)), ss = W * 2 <= R3.max && H * 2 <= R3.max && W * H * 4 <= 48e6 ? 2 : 1;
+  const t = makeTarget(W * ss, H * ss), cam = camVP(W, H, frac);
+  drawScene(t, cam, { grid: false, scale: vs * ss, export: true });
+  const out = tex(gl, W, H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST), ofb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, ofb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out, 0); gl.drawBuffers([gl.COLOR_ATTACHMENT0]); gl.viewport(0, 0, W, H);
+  composite(t, cam, ss, { export: true, scale: vs });
+  const px = new Uint8ClampedArray(W * H * 4); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const c = mk(W, H), id = new ImageData(W, H), row = W * 4; for (let y = 0; y < H; y++) id.data.set(px.subarray((H - 1 - y) * row, (H - y) * row), y * row);
+  cx(c).putImageData(id, 0, 0);
+  t.out = out; t.ofb = ofb; freeTarget(t); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return c;
+}
+V._v3d = { pointOnScreen: (i) => { const o = selObj(), r = canvas.getBoundingClientRect(), k = r.width / canvas.width, q = toScreen(o.params.pts[i], modelOf(o)); return [r.left + q[0] * k, r.top + q[1] * k]; } }; // for tests
+V.render3D = (W, H) => renderTo(W, H, frameRect().frac); // for tests
+function place(guide) {
+  const d = V.doc, k = Math.min(1, R3.max / Math.max(d.w, d.h)), W = Math.round(d.w * k), H = Math.round(d.h * k);
+  let c = renderTo(W, H, frameRect().frac);
+  if (k < 1) { const c2 = mk(d.w, d.h), g = cx(c2); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, d.w, d.h); c = c2; }
+  close3D();
+  V.structOp(guide ? '3D guide' : 'place 3D', () => { const f = V.frame(), n = V.newLayer(guide ? '3D guide' : '3D shapes', c); if (guide) n.opacity = .35; f.layers.splice(f.li + 1, 0, n); f.li++; });
+  V.changed(); V.hud(guide ? 'Placed as a faded guide layer: draw over it on a new layer' : 'Placed on a new layer');
+  if (!guide) V.setTool('move');
+}
+
+/* ---------- saving with the project ---------- */
+V.scene3dSave = async (toPng) => {
+  if (!S3.objs.length) return null;
+  const files = [], objs = [];
+  for (const o of S3.objs) { const e = { id: o.id, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } objs.push(e); }
+  files.unshift({ name: 'scene3d.json', data: new TextEncoder().encode(JSON.stringify({ objs, cam: S3.cam, look: S3.look })) });
+  return files;
+};
+V.scene3dLoad = async (files) => {
+  if (root) close3D();
+  S3.objs = []; S3.sel = null; S3.bsel = -1; S3.cam = { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }; S3.look = Object.assign({}, LOOK0);
+  S3.docRef = V.doc;
+  if (!files || !files['scene3d.json']) return;
+  const m = JSON.parse(new TextDecoder().decode(await files['scene3d.json'].get()));
+  Object.assign(S3.cam, m.cam || {}); Object.assign(S3.look, m.look || {});
+  for (const e of m.objs || []) {
+    const o = Object.assign({ tex: null, _ver: 1 }, e); delete o.tex; o.tex = null; uid = Math.max(uid, (e.id | 0) + 1);
+    if (e.tex && files[e.tex]) { const img = await createImageBitmap(new Blob([await files[e.tex].get()], { type: 'image/png' })); o.tex = mk(img.width, img.height); cx(o.tex).drawImage(img, 0, 0); }
+    S3.objs.push(o); ALL.set(o.id, o);
+  }
+};
+S3.docRef = V.doc || null;
+V.on('doc', () => { if (V.doc === S3.docRef) return; S3.docRef = V.doc; if (root) close3D(); S3.objs = []; S3.sel = null; S3.bsel = -1; }); // only a new document clears the 3D scene
+
+/* helpers for the pen tool: turn a flat outline into 3D */
+V.make3DFrom = (pts, how) => {
+  // pts in canvas pixels (y down) -> normalized, y up, about 1 unit tall
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  const s = Math.max(x1 - x0, y1 - y0) || 1, h = (y1 - y0) / s;
+  if (how === 'spin') {
+    const prof = pts.map(p => [(p.x - x0) / s, (y1 - p.y) / s]);
+    // make sure the outline closes onto the axis at both ends for a solid shape
+    const out = prof.slice(); if (out.length && out[0][0] > .001) out.unshift([0, out[0][1]]); if (out[out.length - 1][0] > .001) out.push([0, out[out.length - 1][1]]);
+    V.open3D({ add: { kind: 'lathe', params: { profile: out }, name: 'Spun shape', h } });
+  } else {
+    const poly = pts.map(p => [(p.x - (x0 + x1) / 2) / s, (y1 - p.y) / s - h / 2]);
+    V.open3D({ add: { kind: 'extrude', params: { poly, depth: .3 }, name: 'Extruded shape', h } });
+  }
+};
+}

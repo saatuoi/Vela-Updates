@@ -1,0 +1,45 @@
+VELA - Windows build kit
+========================
+
+FIRST TIME
+  1. Unzip this whole folder somewhere permanent, e.g. C:\Vela
+  2. Double-click Build.bat
+       - installs Node.js automatically if you don't have it (click Yes if Windows asks)
+       - downloads the build tools and builds Vela
+       - opens the "dist" folder when done
+  3. In "dist":  "Vela Setup 1.0.0.exe" installs Vela with your logo on the
+     Start menu and desktop.  "Vela 1.0.0.exe" runs without installing.
+
+  Windows may say "Windows protected your PC" because the app isn't signed.
+  Click "More info" then "Run anyway".
+
+GETTING A NEW VERSION OF VELA
+  1. Replace the files inside the "app" folder with the new ones.
+  2. Optional: open package.json and raise "version" (e.g. 1.0.0 -> 1.1.0).
+  3. Double-click Build.bat and run the new installer. It updates the old one.
+
+KEEPING THE TOOLS UP TO DATE
+  Double-click Update-Tools.bat now and then. It updates Node.js, Electron
+  and the builder. Then run Build.bat again.
+
+OTHER FILES
+  Run.bat    - opens Vela straight from this folder, for a quick test
+  app\       - the Vela app itself (HTML + JavaScript)
+  vela.ico   - your logo as the app icon
+
+VELA ON IPAD (Apple Pencil)
+  Easiest: open your Vela link from Claude on the iPad (Claude app or Safari).
+  Own Home Screen app: upload the "app" folder to any free static web host
+  (for example drag it onto app.netlify.com/drop), open that address in Safari,
+  tap Share > Add to Home Screen. Vela then opens full screen with your logo.
+
+VELA LINK - draw on your iPad, paint on the PC
+  1. Build and open the Vela Windows app (Build.bat).
+  2. Click the iPad button at the top right of Vela.
+  3. Put the iPad on the same Wi-Fi as the PC, open the iPad Camera and scan the code.
+  4. Tap the link. Safari shows the Vela window; draw on it with the Apple Pencil.
+  - First time: Windows asks whether Vela may use the network. Allow "Private networks".
+  - Fingers: tap buttons, drag sliders, swipe to scroll panels, pinch on the canvas to zoom.
+  - Keep the Vela window open on the PC (not minimized) while you draw.
+  - Tip: in Safari tap Share > Add to Home Screen for a full-screen Vela Link icon.
+    (Scan a fresh code each time you start Vela Link - the address changes for privacy.)

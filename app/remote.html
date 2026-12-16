@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Vela Link">
+<link rel="apple-touch-icon" href="icon180.png">
+<title>Vela Link</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#f3e9f1;overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;font:16px/1.4 -apple-system,system-ui,sans-serif}
+#v{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none}
+#vs{position:fixed;left:0;top:0;width:0;height:0;object-fit:fill;pointer-events:none;background:transparent}
+#vs.off{visibility:hidden}
+#ink{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#hit{position:fixed;inset:0;touch-action:none}
+#st{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:9px 16px;border-radius:22px;background:rgba(29,20,32,.94);border:1px solid #3a2a40;box-shadow:0 8px 30px #000a;transition:opacity .5s;z-index:3;white-space:nowrap}
+#st.ok{opacity:0;pointer-events:none}
+#st img{width:24px;height:24px;border-radius:50%}
+#st .dot{width:9px;height:9px;border-radius:50%;background:#e8a23c}
+#st.live .dot{background:#45c09a}
+#splash{position:fixed;inset:0;display:grid;place-items:center;text-align:center;background:radial-gradient(circle at 50% 40%,#2a1a30,#0d080f 75%);z-index:2;padding:24px}
+#splash img{width:120px;height:120px;border-radius:50%;box-shadow:0 10px 40px #d12f8655}
+#splash h1{font-weight:600;font-size:28px;margin:18px 0 6px}
+#splash p{color:#a993a6;margin:0 auto;max-width:440px}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<video id="vs" class="off" autoplay playsinline muted></video>
+<canvas id="ink"></canvas>
+<div id="hit"></div>
+<div id="splash"><div><img src="icon180.png" alt=""><h1>Vela Link</h1><p id="sp">Connecting to Vela on your PC…</p></div></div>
+<div id="st"><img src="icon180.png" alt=""><span class="dot"></span><span id="stt">Connecting…</span></div>
+<script>
+{
+'use strict';
+const $ = (s) => document.querySelector(s);
+const v = $('#v'), vs = $('#vs'), ink = $('#ink'), hit = $('#hit'), st = $('#st'), stt = $('#stt'), splash = $('#splash');
+const token = new URLSearchParams(location.search).get('t') || '';
+const wsUrl = `ws://${location.host}/ws?role=client&t=${encodeURIComponent(token)}`;
+let ws = null, pc = null, ids = null, lay = null, frame = { w: 1, h: 1 }, replaced = false, live = false, hideT = 0, gotOffer = false, helloT = 0, waitT = 0;
+
+const status = (text, ok) => {
+  stt.textContent = text; st.classList.toggle('live', !!ok); st.classList.remove('ok');
+  clearTimeout(hideT); if (ok) hideT = setTimeout(() => st.classList.add('ok'), 1800);
+  if (!live) $('#sp').textContent = text;
+};
+const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+const hello = () => send({ k: 'hello', w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1 });
+const iceDone = (p) => new Promise(res => { if (p.iceGatheringState === 'complete') return res(); const t = setTimeout(res, 1500); p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); res(); } }); });
+
+function connect() {
+  ws = new WebSocket(wsUrl);
+  ws.onopen = () => {
+    status('Connected to the PC. Waiting for Vela…'); gotOffer = false; hello();
+    clearInterval(helloT); helloT = setInterval(() => { if (!gotOffer) hello(); else clearInterval(helloT); }, 3000);
+    clearTimeout(waitT); waitT = setTimeout(() => { if (!gotOffer) status('Still waiting. On the PC, keep Vela open (not minimized) with Vela Link on.'); }, 12000);
+  };
+  ws.onmessage = async (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.k === 'offer') {
+      gotOffer = true; clearTimeout(waitT);
+      try {
+        if (pc) pc.close();
+        frame = { w: m.w || 1, h: m.h || 1 };
+        pc = new RTCPeerConnection({ iceServers: [] });
+        ids = m.sid ? { w: m.wid, s: m.sid } : null; lay = m.layout || null; vs.srcObject = null; placeStage();
+        let n = 0;
+        pc.ontrack = (e) => {
+          const ms = e.streams[0] || new MediaStream([e.track]);
+          try { if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 0; } catch { }
+          try { if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0; } catch { }
+          const isStage = ids ? ms.id === ids.s || (ms.id !== ids.w && n++ === 1) : false;
+          const el = isStage ? vs : v; el.srcObject = ms; el.play().catch(() => { });
+          if (isStage) { vs.onresize = placeStage; vs.onloadedmetadata = placeStage; }
+        };
+        pc.onconnectionstatechange = () => {
+          const s = pc.connectionState;
+          if (s === 'connected') { live = true; splash.classList.add('hide'); status('Connected to Vela', true); }
+          else if (s === 'failed') status('Video could not connect. Check both devices are on the same Wi-Fi.');
+          else if (s === 'disconnected') status('Connection interrupted…');
+        };
+        await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+        await pc.setLocalDescription(await pc.createAnswer());
+        await iceDone(pc);
+        send({ k: 'answer', sdp: pc.localDescription.sdp });
+        status('Starting video…');
+      } catch (e) { status('Could not start video: ' + e.message); }
+    } else if (m.k === 'frame') { frame = { w: m.w || 1, h: m.h || 1 }; placeStage(); }
+    else if (m.k === 'stage') { lay = m; placeStage(); }
+    else if (m.k === 'hit') { const s = strokes.get(m.id); if (s) { s.color = m.color; s.size = m.size; s.on = m.size > 0; kick(); } }
+    else if (m.k === 'status') { if (!live || /fail|could not/i.test(m.text)) status('PC: ' + m.text); }
+    else if (m.k === 'replaced') { replaced = true; status('Vela Link opened on another device'); }
+    else if (m.k === 'bye') { replaced = true; live = false; splash.classList.remove('hide'); status('Vela Link was turned off on the PC'); }
+  };
+  ws.onclose = () => { clearInterval(helloT); if (replaced) return; live = false; status('Reconnecting…'); setTimeout(connect, 1500); };
+}
+connect();
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { sizeInk(); hello(); }, 400); });
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault());
+
+/* geometry of the video picture on screen */
+const vrect = () => { const vw = v.videoWidth || frame.w, vh = v.videoHeight || frame.h, W = innerWidth, H = innerHeight, k = Math.min(W / vw, H / vh); return { x: (W - vw * k) / 2, y: (H - vh * k) / 2, w: vw * k, h: vh * k }; };
+
+/* the sharp canvas picture sits exactly over the canvas area of the window picture; holes let menus and panels on top show through */
+function placeStage() {
+  if (!ids || !lay || !lay.rect || lay.hide || !vs.srcObject || !vs.videoWidth) { vs.classList.add('off'); return; }
+  const r = vrect(), q = lay.rect, x = r.x + q.x * r.w, y = r.y + q.y * r.h, w = q.w * r.w, h = q.h * r.h;
+  Object.assign(vs.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+  let path = `M0 0H${w}V${h}H0Z`;
+  for (const o of lay.holes || []) { const hx = r.x + o.x * r.w - x, hy = r.y + o.y * r.h - y, hw = o.w * r.w, hh = o.h * r.h; path += `M${hx} ${hy}H${hx + hw}V${hy + hh}H${hx}Z`; }
+  vs.style.clipPath = lay.holes && lay.holes.length ? `path(evenodd, '${path}')` : '';
+  vs.style.webkitClipPath = vs.style.clipPath;
+  vs.classList.remove('off');
+}
+v.addEventListener('resize', placeStage); v.addEventListener('loadedmetadata', placeStage);
+addEventListener('resize', () => setTimeout(placeStage, 50));
+
+/* ---------- input ---------- */
+const downs = new Set(), strokes = new Map();
+const pt = (e, ph, r) => ({ ph, id: e.pointerId, type: e.pointerType, u: (e.clientX - r.x) / r.w, v: (e.clientY - r.y) / r.h, p: e.pressure, alt: e.altitudeAngle, az: e.azimuthAngle, tx: e.tiltX, ty: e.tiltY });
+hit.addEventListener('pointerdown', (e) => {
+  const r = vrect(), u = (e.clientX - r.x) / r.w, w = (e.clientY - r.y) / r.h;
+  if (u < 0 || u > 1 || w < 0 || w > 1 || !live) return;
+  e.preventDefault(); try { hit.setPointerCapture(e.pointerId); } catch { }
+  downs.add(e.pointerId);
+  if (e.pointerType === 'pen') strokes.set(e.pointerId, { pts: [{ x: e.clientX, y: e.clientY, p: e.pressure, t: performance.now() }], on: false, color: '#fff', size: 0, done: 0 });
+  send({ k: 'in', pts: [pt(e, 'down', r)] });
+});
+let hoverQ = null;
+hit.addEventListener('pointermove', (e) => {
+  const r = vrect();
+  if (!downs.has(e.pointerId)) {
+    if (e.pointerType === 'pen' && live) { if (!hoverQ) requestAnimationFrame(() => { if (hoverQ) send({ k: 'in', pts: [hoverQ] }); hoverQ = null; }); hoverQ = Object.assign(pt(e, 'hover', r), { p: 0 }); }
+    return;
+  }
+  const evs = (e.getCoalescedEvents && e.getCoalescedEvents().length) ? e.getCoalescedEvents() : [e];
+  send({ k: 'in', pts: evs.map(c => pt(c, 'move', r)) });
+  const s = strokes.get(e.pointerId); if (s) { const now = performance.now(); for (const c of evs) s.pts.push({ x: c.clientX, y: c.clientY, p: c.pressure, t: now }); if (s.on) kick(); }
+});
+const end = (e) => {
+  if (!downs.has(e.pointerId)) return; downs.delete(e.pointerId);
+  send({ k: 'in', pts: [pt(e, e.type === 'pointercancel' ? 'cancel' : 'up', vrect())] });
+  const s = strokes.get(e.pointerId); if (s) { s.done = performance.now(); kick(); }
+};
+hit.addEventListener('pointerup', end); hit.addEventListener('pointercancel', end);
+hit.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------- ink preview: a short fading trail under the Pencil while the video catches up ---------- */
+const ig = ink.getContext('2d'); let dpr = 1;
+const sizeInk = () => { dpr = devicePixelRatio || 1; ink.width = innerWidth * dpr; ink.height = innerHeight * dpr; };
+sizeInk();
+const LIFE = 170; let raf = 0;
+const kick = () => { if (!raf) raf = requestAnimationFrame(draw); };
+function draw() {
+  raf = 0; const now = performance.now(), k = vrect().w / frame.w;
+  ig.setTransform(dpr, 0, 0, dpr, 0, 0); ig.clearRect(0, 0, innerWidth, innerHeight); ig.lineCap = 'round'; ig.lineJoin = 'round';
+  let any = false;
+  for (const [id, s] of strokes) {
+    if (s.done && now - s.done > LIFE) { strokes.delete(id); continue; }
+    while (s.pts.length > 2 && now - s.pts[1].t > LIFE) s.pts.shift();
+    if (!s.on) { any = any || !s.done; continue; }
+    ig.strokeStyle = s.color;
+    for (let i = 1; i < s.pts.length; i++) {
+      const a = s.pts[i - 1], b = s.pts[i], age = now - b.t; if (age > LIFE) continue;
+      ig.globalAlpha = .85 * (1 - age / LIFE); ig.lineWidth = Math.max(1.2, s.size * k * (.35 + .65 * (b.p || .5)));
+      ig.beginPath(); ig.moveTo(a.x, a.y); ig.lineTo(b.x, b.y); ig.stroke();
+    }
+    any = true;
+  }
+  ig.globalAlpha = 1;
+  if (any) kick();
+}
+}
+</script>
+</body>
+</html>
