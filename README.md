@@ -5,6 +5,7 @@ A drawing and animation studio for Windows, with an iPad companion.
 - Procreate brush import (.brush, .brushset), Brush Studio, brush titles, favorites and pins
 - Lasso, selection, transform with warp and advanced mesh, pen tool
 - 3D shapes you can pose, paint on and place on your canvas; build shapes from points; extrude or spin pen shapes into 3D
+- Import 3D models: FBX, OBJ (+MTL), GLB/glTF, STL, PLY, with their colors and textures
 - Layers, blend modes, animation timeline, GIF / video / PSD export
 - Vela Link: draw on your iPad with Apple Pencil while Vela runs on the PC
 

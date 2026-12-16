@@ -188,7 +188,7 @@ const build = (o, lo) => {
   return g;
 };
 /* edges worth drawing: outlines and creases, not the hidden diagonals of flat quads */
-const featureEdges = (g) => {
+const featureEdges = (g, crease = .9999) => {
   const key = (i) => `${Math.round(g.p[i * 3] * 1e4)},${Math.round(g.p[i * 3 + 1] * 1e4)},${Math.round(g.p[i * 3 + 2] * 1e4)}`;
   const weld = new Map(), wid = []; for (let i = 0; i < g.p.length / 3; i++) { const k = key(i); if (!weld.has(k)) weld.set(k, weld.size); wid.push(weld.get(k)); }
   const E = new Map();
@@ -200,7 +200,7 @@ const featureEdges = (g) => {
   const out = [];
   for (const e of E.values()) {
     let keep = e.ns.length === 1;
-    if (!keep) for (let i = 1; i < e.ns.length && !keep; i++) if (Math.abs(dot(e.ns[0], e.ns[i])) < .9999) keep = true;
+    if (!keep) for (let i = 1; i < e.ns.length && !keep; i++) if (Math.abs(dot(e.ns[0], e.ns[i])) < crease) keep = true;
     if (keep) out.push(g.p.slice(e.x * 3, e.x * 3 + 3), g.p.slice(e.y * 3, e.y * 3 + 3));
   }
   return out;
@@ -208,18 +208,18 @@ const featureEdges = (g) => {
 
 /* ================= GL ================= */
 const VS_MESH = `#version 300 es
-layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec2 aT;
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec2 aT; layout(location=3) in vec3 aCol;
 uniform mat4 uVP, uM; uniform mat3 uNM;
-out vec3 vW; out vec3 vN; out vec2 vT;
-void main(){ vec4 w = uM*vec4(aP,1.); vW = w.xyz; vN = uNM*aN; vT = aT; gl_Position = uVP*w; }`;
+out vec3 vW; out vec3 vN; out vec2 vT; out vec3 vC;
+void main(){ vec4 w = uM*vec4(aP,1.); vW = w.xyz; vN = uNM*aN; vT = aT; vC = aCol; gl_Position = uVP*w; }`;
 const FS_MESH = `#version 300 es
 precision highp float;
-in vec3 vW; in vec3 vN; in vec2 vT;
+in vec3 vW; in vec3 vN; in vec2 vT; in vec3 vC;
 uniform vec3 uCol, uL, uCam; uniform float uAmb, uShine, uId; uniform int uStyle; uniform sampler2D uTex; uniform bool uHasTex;
 layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
 void main(){
   vec3 N = normalize(vN), Vd = normalize(uCam - vW); if (dot(N,Vd) < 0.) N = -N;
-  vec3 alb = uCol; if (uHasTex) { vec4 t = texture(uTex, vT); alb = t.rgb + alb*(1.-t.a); }
+  vec3 alb = uCol*vC; if (uHasTex) { vec4 t = texture(uTex, vT); alb = t.rgb + alb*(1.-t.a); }
   float d = max(dot(N,uL),0.), hemi = .78 + .22*N.y; vec3 c;
   if (uStyle == 1) { float b = d > .55 ? 1. : d > .12 ? .55 : .22; c = alb*(uAmb*hemi + (1.-uAmb)*b); }
   else if (uStyle == 2) c = alb;
@@ -297,7 +297,7 @@ void main(){
   o = vec4(rgb, a);
 }`;
 const FS_PICK = `#version 300 es
-precision highp float; in vec3 vW; in vec3 vN; in vec2 vT; uniform float uId;
+precision highp float; in vec3 vW; in vec3 vN; in vec2 vT; in vec3 vC; uniform float uId;
 layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
 void main(){ vec2 t = clamp(vT, 0., 1.); vec2 q = floor(t*65535.); o0 = vec4(floor(q.x/256.), mod(q.x,256.), floor(q.y/256.), mod(q.y,256.))/255.; o1 = vec4(uId/255., 0, 0, 1); }`;
 
@@ -314,6 +314,7 @@ function glInit(canvas) {
   R3.dbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, R3.dbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
   const gp = []; for (let i = -20; i <= 20; i++) { gp.push(i * .5, 0, -10, i * .5, 0, 10, -10, 0, i * .5, 10, 0, i * .5); }
   R3.grid = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, R3.grid); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gp), gl.STATIC_DRAW); R3.gridN = gp.length / 3;
+  gl.vertexAttrib3f(3, 1, 1, 1);
   R3.max = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), 8192);
   return gl;
 }
@@ -335,17 +336,23 @@ function gpuOf(o) {
   const gl = R3.gl;
   if (o._gpu && o._gpu.ver === o._ver) return o._gpu;
   if (o._gpu) freeGpu(o);
-  const g = build(o, false), lo = build(o, true), fe = featureEdges(lo);
+  const M = o.kind === 'model' ? S3.models.get(o.params.model) : null;
+  const g = M ? { p: M.geo.pos, n: M.geo.nrm, t: M.geo.uv, c: M.geo.col, i: M.geo.idx } : build(o, false);
   const G = { ver: o._ver, n: g.i.length, faces: g.faces };
   G.vao = gl.createVertexArray(); gl.bindVertexArray(G.vao);
-  const buf = (data, loc, size) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); return b; };
-  G.bufs = [buf(g.p, 0, 3), buf(g.n, 1, 3), buf(g.t, 2, 2)];
-  G.ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(g.i), gl.STATIC_DRAW);
+  const buf = (data, loc, size) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data instanceof Float32Array ? data : new Float32Array(data), gl.STATIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); return b; };
+  G.bufs = [buf(g.p, 0, 3), buf(g.n, 1, 3), buf(g.t, 2, 2)]; if (g.c) G.bufs.push(buf(g.c, 3, 3));
+  G.ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, g.i instanceof Uint32Array ? g.i : new Uint32Array(g.i), gl.STATIC_DRAW);
   gl.bindVertexArray(null);
   G.pos = g.p; // for shadows & bounds
-  let segs = fe;
-  if (o.kind === 'built') { segs = []; const P = o.params.pts; for (const [a, b] of o.params.edges) if (P[a] && P[b]) segs.push(P[a], P[b]); }
-  G.lines = lineVao(segs); G.nl = segs.length / 2;
+  // edge lines are worked out only when something needs them (big models have a lot)
+  Object.defineProperty(G, 'lines', { configurable: true, get() {
+    let segs;
+    if (o.kind === 'built') { segs = []; const P = o.params.pts; for (const [a, b] of o.params.edges) if (P[a] && P[b]) segs.push(P[a], P[b]); }
+    else segs = M ? (g.i.length / 3 > 400000 ? [] : featureEdges({ p: g.p, i: g.i }, .94)) : featureEdges(build(o, true));
+    const L = lineVao(segs); Object.defineProperty(G, 'lines', { value: L }); G.nl = segs.length / 2; return L;
+  } });
+  if (o.kind === 'built') { G.lines; }
   o._gpu = G; return G;
 }
 function lineVao(segs) {
@@ -357,8 +364,9 @@ function lineVao(segs) {
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.vertexAttribDivisor(1, 1);
   gl.bindVertexArray(null); return { vao, b };
 }
-function freeGpu(o) { const gl = R3.gl, G = o._gpu; if (!G) return; gl.deleteVertexArray(G.vao); G.bufs.forEach(b => gl.deleteBuffer(b)); gl.deleteBuffer(G.ib); gl.deleteVertexArray(G.lines.vao); gl.deleteBuffer(G.lines.b); o._gpu = null; }
+function freeGpu(o) { const gl = R3.gl, G = o._gpu; if (!G) return; gl.deleteVertexArray(G.vao); G.bufs.forEach(b => gl.deleteBuffer(b)); gl.deleteBuffer(G.ib); const d = Object.getOwnPropertyDescriptor(G, 'lines'); if (d && 'value' in d) { gl.deleteVertexArray(d.value.vao); gl.deleteBuffer(d.value.b); } o._gpu = null; }
 function texOf(o) {
+  if (o._ptex) return o._ptex;
   const gl = R3.gl; if (!o.tex) return null;
   if (!o._gtex) { o._gtex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, o._gtex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.tex); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); o._dirty = null; }
   else if (o._dirty) {
@@ -372,11 +380,11 @@ function texOf(o) {
 
 /* ================= scene ================= */
 const LOOK0 = { style: 'soft', outline: true, outW: 2, outCol: '#1b1220', edges: false, hidden: false, shadow: true, lightAz: 35, lightEl: 50, amb: .35, shine: .25, lens: 40, flat: false, grid: true, frame: true };
-const S3 = { objs: [], sel: null, cam: { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }, look: Object.assign({}, LOOK0), mode: 'view', moveAxis: 'ground', snap: true, buildH: 0, bsel: -1, texSize: V.isIOS ? 1024 : 2048 };
+const S3 = { models: new Map(), objs: [], sel: null, cam: { yaw: 35, pitch: 22, dist: 4.2, tgt: [0, .5, 0] }, look: Object.assign({}, LOOK0), mode: 'view', moveAxis: 'ground', snap: true, buildH: 0, bsel: -1, texSize: V.isIOS ? 1024 : 2048 };
 V.scene3d = S3;
 let uid = 1;
-const NAMES = { cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
-const restY = { cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, extrude: .5, lathe: 0, built: 0 };
+const NAMES = { model: 'Model', cube: 'Cube', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', pyramid: 'Pyramid', plane: 'Plane', extrude: 'Extruded shape', lathe: 'Spun shape', built: 'Built shape' };
+const restY = { model: 0, cube: .5, sphere: .5, cylinder: .5, cone: .5, torus: .15, pyramid: .5, plane: 0, extrude: .5, lathe: 0, built: 0 };
 const PALETTE = ['#d9d4dc', '#e6b8c9', '#b9d6e8', '#c9e3c2', '#f0dcae', '#d2c4ef'];
 function addObj(kind, params, extra) {
   const n = S3.objs.length;
@@ -432,7 +440,7 @@ function drawScene(t, cam, opts) {
   }
   // lines: object edges (wire style / edges option / built shapes)
   const lw = opts.scale || 1, res = [t.w / 2, t.h / 2];
-  const lines = (G, m, w, col) => { if (!G.nl) return; const u = P.line.u; gl.uniformMatrix4fv(u.uM, false, m); gl.uniform1f(u.uW, w); gl.uniform4fv(u.uC, col); gl.bindVertexArray(G.lines.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, G.nl); };
+  const lines = (G, m, w, col) => { const L = G.lines; if (!G.nl) return; const u = P.line.u; gl.uniformMatrix4fv(u.uM, false, m); gl.uniform1f(u.uW, w); gl.uniform4fv(u.uC, col); gl.bindVertexArray(L.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, G.nl); };
   gl.useProgram(P.line.p); gl.uniformMatrix4fv(P.line.u.uVP, false, cam.vp); gl.uniform2fv(P.line.u.uRes, res);
   const lc = hex3(L.outCol), wireCol = L.style === 'wire' ? [...hex3(L.outCol === '#1b1220' && !opts.export ? '#f3e9f1' : L.outCol), 1] : [...lc, .9];
   for (const o of objs) {
@@ -556,6 +564,7 @@ function frame() {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ss = dpr >= 2 || w * h > 3e6 ? 1 : 2;
   if (!tgt || tgt.w !== w * ss || tgt.h !== h * ss) { freeTarget(tgt); tgt = makeTarget(w * ss, h * ss); }
+  projectPaint();
   const cam = camVP(w, h), so = selObj();
   drawScene(tgt, cam, { grid: true, scale: dpr * ss, editing: S3.mode === 'build' ? so : null });
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
@@ -588,13 +597,14 @@ const redoF = () => { const h = redo.pop(); if (!h) return; h.redo(); hist.push(
 
 /* ---------- open / close ---------- */
 V.open3D = (opts = {}) => {
+  if (opts.empty) opts.add = null;
   if (root) { if (opts.add) addFrom(opts.add); return; }
   if (V.float) V.applyFloat();
   root = document.createElement('div'); root.id = 'v3d';
   root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
     <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
     <button class="hb" data-h="guide" title="Put the picture on a faded layer to draw over">Place as guide</button><button class="hb pri" data-h="place" title="Put the picture on a new layer">Place on canvas</button><button class="hb" data-h="done">Done</button></header>
-    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
+    <div class="body"><div class="adds"><h4>Add</h4>${Object.keys(ADD_ICONS).map(k => `<button data-add="${k}">${ADD_ICONS[k]}${NAMES[k]}</button>`).join('')}<h4>Import</h4><button data-imp="1" title="FBX, OBJ (+MTL), GLB/glTF, STL, PLY — select textures too, or a .zip">${SV('<path d="M16 4v15M10 13l6 6 6-6"/><path d="M5 21v5h22v-5"/>')}Import model</button><h4>Make</h4><button data-add="built">${MODE_IC.build.replace('class="i"', 'class="i" style="width:30px;height:30px"')}From points</button></div>
     <div class="view"><canvas></canvas><canvas class="giz"></canvas><div class="frame"></div><div class="tip"></div></div><div class="side"></div></div>`;
   document.body.appendChild(root);
   canvas = $('canvas', root);
@@ -604,13 +614,16 @@ V.open3D = (opts = {}) => {
   for (const o of S3.objs) { o._gpu = null; o._gtex = null; } tgt = null; R3.dotVao = null; R3.pick = null;
   $$('[data-m]', root).forEach(b => b.onclick = () => setMode(b.dataset.m));
   $$('[data-add]', root).forEach(b => b.onclick = () => { const k = b.dataset.add; change(() => { const o = addObj(k, k === 'built' ? { pts: [], edges: [] } : {}); if (k === 'built') { S3.bsel = -1; setMode('build', true); } }); });
+  $('[data-imp]', root).onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.fbx,.obj,.mtl,.glb,.gltf,.bin,.stl,.ply,.zip,image/*'; i.onchange = () => importFiles([...i.files]); i.click(); };
+  root.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
+  root.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const fs = [...(e.dataTransfer?.files || [])]; if (fs.length) importFiles(fs); });
   $('[data-h=undo]', root).onclick = undo; $('[data-h=redo]', root).onclick = redoF;
   $('[data-h=done]', root).onclick = close3D;
   $('[data-h=place]', root).onclick = () => place(false);
   $('[data-h=guide]', root).onclick = () => place(true);
   hist = []; redo = []; syncHist();
   bindView();
-  if (!S3.objs.length && !opts.add) { addObj('cube'); }
+  if (!S3.objs.length && !opts.add && !opts.empty) { addObj('cube'); }
   if (opts.add) addFrom(opts.add);
   setMode(opts.add ? 'view' : (S3.mode === 'build' && selObj()?.kind !== 'built' ? 'view' : S3.mode));
   addEventListener('resize', req); addEventListener('keydown', onKey, true);
@@ -624,6 +637,23 @@ function close3D() {
   R3.gl = null; gl = null; root.remove(); root = null; canvas = null; V.emit('hist'); V.req();
 }
 V.close3D = close3D;
+async function importFiles(fs) {
+  if (!fs.length) return;
+  const tip = $('.tip', root); tip.textContent = 'Loading model…';
+  try {
+    const res = await V.loadModels(fs, S3.texSize);
+    for (const r of res) {
+      const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      S3.models.set(id, { geo: r.geo, atlas: r.atlas, name: r.name });
+      let o; change(() => { o = addObj('model', { model: id }, { name: r.name.slice(0, 40) || 'Model', color: '#ffffff' }); o.pos[1] = 0; if (r.atlas) { o.tex = mk(S3.texSize, S3.texSize); cx(o.tex).drawImage(r.atlas, 0, 0); } });
+      S3.cam.tgt = [o.pos[0], .6, o.pos[2]];
+      V.hud(`Imported ${r.name} (${r.tris.toLocaleString()} triangles)`);
+      if (r.missing.length) V.modal(`<h2>Some textures are missing</h2><p>${esc(r.name)} uses ${r.missing.map(esc).join(', ')}. Import again and select those image files together with the model (or put everything in a .zip).</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal);
+    }
+  } catch (e) { console.error(e); V.modal(`<h2>Couldn't import that model</h2><p>${esc(e.message || e)}</p><p style="font-size:13px">Vela reads .fbx, .obj (with .mtl), .glb, .gltf, .stl and .ply. For other formats, export from your 3D app as FBX or GLB.</p><div class="acts"><button class="btn pri" data-x>OK</button></div>`, m => m.querySelector('[data-x]').onclick = V.closeModal); }
+  tip.textContent = TIPS[S3.mode]; req();
+}
+V.import3D = (fs) => { V.open3D({ empty: true }); importFiles(fs); };
 function addFrom(a) {
   let o; change(() => { o = addObj(a.kind, a.params, a.name ? { name: a.name } : null); if (a.color) o.color = a.color; o.pos[1] = a.kind === 'lathe' ? 0 : .5 * (a.h || 1); });
   S3.cam.tgt = [o.pos[0], .5, o.pos[2]]; S3.cam.dist = Math.max(2.6, Math.min(S3.cam.dist, 4.2)); req();
@@ -726,7 +756,7 @@ const ACTS = {
   ground: () => { const o = selObj(); if (!o) return; change(() => { const G = gpuOf(o), m = modelOf(o); let lo = 1e9; for (let i = 0; i < G.pos.length; i += 3) lo = Math.min(lo, M4.pt(m, [G.pos[i], G.pos[i + 1], G.pos[i + 2]])[1]); o.pos[1] -= lo; }); },
   resetXf: () => { const o = selObj(); if (!o) return; change(() => { o.rot = [0, 0, 0]; o.scl = [1, 1, 1]; }); },
   fillPaint: () => { const o = selObj(); if (!o) return; paintOp(o, (g, s) => { g.fillStyle = V.color; g.fillRect(0, 0, s, s); }); },
-  clearPaint: () => { const o = selObj(); if (!o || !o.tex) return; paintOp(o, (g, s) => g.clearRect(0, 0, s, s)); },
+  clearPaint: () => { const o = selObj(); if (!o || !o.tex) return; const M = o.kind === 'model' && S3.models.get(o.params.model); paintOp(o, (g, s) => { g.clearRect(0, 0, s, s); if (M && M.atlas) g.drawImage(M.atlas, 0, 0, s, s); }); },
   newBuilt: () => { change(() => { addObj('built', { pts: [], edges: [] }); S3.bsel = -1; }); },
   clearBuilt: () => { const o = selObj(); if (!o || o.kind !== 'built') return; change(() => { o.params = { pts: [], edges: [] }; o._ver++; S3.bsel = -1; }); },
   stopChain: () => { S3.bsel = -1; panel(); req(); },
@@ -785,49 +815,127 @@ const toScreen = (p, m) => { const w = canvas.width, h = canvas.height, cam = ca
 
 /* ---------- painting on shapes ---------- */
 let P3 = null; // active paint stroke
+/* Projection painting: the stroke is drawn flat on a screen-sized canvas with Vela's own brush engine,
+   then every visible surface under it takes the paint through its texture layout. Lines run across seams and edges. */
+const VS_UVP = `#version 300 es
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec2 aT;
+uniform mat4 uM; uniform vec2 uShift; out vec3 vW;
+void main(){ vW = (uM*vec4(aP,1.)).xyz; gl_Position = vec4(aT*2.-1. + uShift, 0., 1.); }`;
+const FS_UVP = `#version 300 es
+precision highp float; in vec3 vW;
+uniform mat4 uVP; uniform sampler2D uStroke, uDepth; uniform float uNear, uFar; uniform bool uOrtho;
+out vec4 o;
+float lin(float z){ if (uOrtho) return 1. + z*(uFar-uNear); float n = uNear, f = uFar; z = z*2.-1.; return 2.*n*f/(f+n-z*(f-n)); }
+void main(){
+  vec4 c = uVP*vec4(vW,1.); if (c.w <= 0.) discard; vec3 nd = c.xyz/c.w; vec2 s = nd.xy*.5+.5;
+  if (s.x < 0. || s.y < 0. || s.x > 1. || s.y > 1.) discard;
+  float d = texture(uDepth, s).r, z = nd.z*.5+.5, ld = lin(d), lz = lin(z);
+  if (lz > ld + .012*ld + .003) discard; // hidden behind something
+  o = texture(uStroke, vec2(s.x, 1.-s.y));
+}`;
+const VS_QUAD = `#version 300 es
+const vec2 P[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3)); out vec2 vU; void main(){ vU = P[gl_VertexID]*.5+.5; gl_Position = vec4(P[gl_VertexID],0,1); }`;
+const FS_COPY = `#version 300 es
+precision highp float; in vec2 vU; uniform sampler2D uT; uniform float uA; out vec4 o; void main(){ o = textureLod(uT, vU, 0.)*uA; }`;
+function paintProgs() {
+  if (R3.Puv) return;
+  const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  const prog = (v, f) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, v)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, f)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const nm = gl.getActiveUniform(p, i).name; u[nm] = gl.getUniformLocation(p, nm); } return { p, u }; };
+  R3.Puv = prog(VS_UVP, FS_UVP); R3.Pcopy = prog(VS_QUAD, FS_COPY);
+}
+const fbOf = (t) => { const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return f; };
+/* screen-space bounds of an object, to skip shapes the stroke can't touch */
+function screenBox(o, vp, w, h) {
+  const G = gpuOf(o); if (!G.bb) { const P = G.pos, b = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]; for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], P[i + k]); b[k + 3] = Math.max(b[k + 3], P[i + k]); } G.bb = b; }
+  const b = G.bb, m = M4.mul(vp, modelOf(o)); let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (let k = 0; k < 8; k++) { const q = M4.pt(m, [b[k & 1 ? 3 : 0], b[k & 2 ? 4 : 1], b[k & 4 ? 5 : 2]]); if (q[3] <= 0) return { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 }; const x = (q[0] + 1) / 2 * w, y = (1 - q[1]) / 2 * h; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  return { x0, y0, x1, y1 };
+}
+function startPaint(p, ev) {
+  paintProgs();
+  const w = canvas.width, h = canvas.height, cam = camVP(w, h), dpr = w / Math.max(1, canvas.getBoundingClientRect().width);
+  // what the camera sees, for hiding paint behind other surfaces
+  const dep = tex(gl, w, h, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST), dfb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, dfb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dep, 0); gl.drawBuffers([gl.NONE]); gl.viewport(0, 0, w, h);
+  gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND);
+  for (let k = 0; k < 3; k++) { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, null); } gl.activeTexture(gl.TEXTURE0);
+  gl.useProgram(R3.P.mesh.p); gl.uniformMatrix4fv(R3.P.mesh.u.uVP, false, cam.vp); gl.uniform1i(R3.P.mesh.u.uHasTex, 0);
+  for (const o of S3.objs) { if (!o.visible) continue; const G = gpuOf(o); if (!G.n) continue; const m = modelOf(o); gl.uniformMatrix4fv(R3.P.mesh.u.uM, false, m); gl.uniformMatrix3fv(R3.P.mesh.u.uNM, false, M4.nrm(m)); gl.bindVertexArray(G.vao); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
+  gl.bindVertexArray(null);
+  const sc = mk(w, h), bb = V.brushById(V.toolBrush.brush), erase = S3.mode === 'erase';
+  const st = new V.Stroke(Object.assign({}, bb, { opacity: 1 }), { target: sc, color: V.color, mode: erase ? 'erase' : 'paint', scale: dpr });
+  const stex = tex(gl, w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+  const TS = S3.texSize, suv = tex(gl, TS, TS, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+  P3 = { w, h, cam, dep, dfb, sc, st, stex, suv, suvFb: fbOf(suv), erase, alpha: erase ? 1 : bb.opacity, size: bb.size * dpr, objs: new Map(), box: null, dirty: false, boxes: new Map() };
+  for (const o of S3.objs) if (o.visible && gpuOf(o).n) P3.boxes.set(o, screenBox(o, cam.vp, w, h));
+  paintAt(p, ev);
+}
+function paintAt(p, ev) {
+  if (!P3) return; const pr = ev.pointerType === 'mouse' ? 1 : Math.max(.05, ev.pressure || .5);
+  P3.st.add(p.x, p.y, pr, performance.now(), 0, 0);
+  const r = P3.size * 1.3 + 6, b = P3.box || (P3.box = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 });
+  b.x0 = Math.min(b.x0, p.x - r); b.y0 = Math.min(b.y0, p.y - r); b.x1 = Math.max(b.x1, p.x + r); b.y1 = Math.max(b.y1, p.y + r);
+  const n = P3.newBox || (P3.newBox = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }), q = P3.last || p; n.x0 = Math.min(n.x0, p.x - r, q.x - r); n.y0 = Math.min(n.y0, p.y - r, q.y - r); n.x1 = Math.max(n.x1, p.x + r, q.x + r); n.y1 = Math.max(n.y1, p.y + r, q.y + r); P3.last = p;
+  P3.dirty = true; req();
+}
+/* bring every touched surface up to date with the stroke so far */
+function projectPaint() {
+  if (!P3 || !P3.dirty) return; P3.dirty = false;
+  const { w, h, cam, box } = P3; if (!box) return;
+  // upload only the part of the stroke that changed since last time
+  gl.bindTexture(gl.TEXTURE_2D, P3.stex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  const nb = P3.newBox || box; P3.newBox = null;
+  { const x = clamp(Math.floor(nb.x0), 0, w), y = clamp(Math.floor(nb.y0), 0, h), x2 = clamp(Math.ceil(nb.x1), 0, w), y2 = clamp(Math.ceil(nb.y1), 0, h); if (x2 > x && y2 > y) gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, cx(P3.sc).getImageData(x, y, x2 - x, y2 - y)); }
+  for (const [o, sb] of P3.boxes) {
+    if (sb.x1 < box.x0 || sb.x0 > box.x1 || sb.y1 < box.y0 || sb.y0 > box.y1) continue;
+    let E = P3.objs.get(o);
+    const TS = o.tex ? o.tex.width : S3.texSize;
+    if (!E) { const out = tex(gl, TS, TS, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR); E = { out, fb: fbOf(out), TS }; P3.objs.set(o, E); }
+    const G = gpuOf(o), m = modelOf(o);
+    // 1. stroke laid onto this surface's texture layout (with a 1-texel spill so seams don't show)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, P3.suvFb); gl.viewport(0, 0, S3.texSize, S3.texSize); gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.useProgram(R3.Puv.p); const u = R3.Puv.u;
+    gl.uniformMatrix4fv(u.uM, false, m); gl.uniformMatrix4fv(u.uVP, false, cam.vp); gl.uniform1f(u.uNear, cam.near); gl.uniform1f(u.uFar, cam.far); gl.uniform1i(u.uOrtho, cam.ortho ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, P3.stex); gl.uniform1i(u.uStroke, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, P3.dep); gl.uniform1i(u.uDepth, 1);
+    gl.bindVertexArray(G.vao); const px = 2 / S3.texSize;
+    for (const [dx, dy] of (P3.final ? [[px, 0], [-px, 0], [0, px], [0, -px], [0, 0]] : [[0, 0]])) { gl.uniform2f(u.uShift, dx, dy); gl.drawElements(gl.TRIANGLES, G.n, gl.UNSIGNED_INT, 0); }
+    gl.bindVertexArray(null);
+    // 2. result = what the surface had + the stroke (or minus it, when erasing)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, E.fb); gl.viewport(0, 0, E.TS, E.TS); gl.useProgram(R3.Pcopy.p);
+    const keep = o._ptex; o._ptex = null; const base = o.tex ? texOf(o) : null; o._ptex = keep; // the surface as it was before this stroke
+    if (base) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, base); gl.uniform1i(R3.Pcopy.u.uT, 0); gl.uniform1f(R3.Pcopy.u.uA, 1); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    else { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+    gl.enable(gl.BLEND); if (P3.erase) gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, P3.suv); gl.uniform1f(R3.Pcopy.u.uA, P3.alpha); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST);
+    o._ptex = E.out;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
 function endPaint() {
-  if (!P3) return; const s = P3; P3 = null;
-  for (const st of s.strokes.values()) { try { st.st.end(); } catch { } flushStroke(st); }
-  for (const st of s.strokes.values()) {
-    const o = st.o, b = st.bbox; if (b.x1 < b.x0) continue;
-    const x = Math.max(0, Math.floor(b.x0)), y = Math.max(0, Math.floor(b.y0)), w = Math.min(o.tex.width, Math.ceil(b.x1)) - x, h = Math.min(o.tex.height, Math.ceil(b.y1)) - y; if (w <= 0 || h <= 0) continue;
-    const before = cx(st.base).getImageData(x, y, w, h), after = cx(o.tex).getImageData(x, y, w, h);
-    hist.push({ undo: () => { cx(o.tex).putImageData(before, x, y); o._dirty = true; req(); }, redo: () => { cx(o.tex).putImageData(after, x, y); o._dirty = true; req(); } });
+  if (!P3) return;
+  try { P3.st.end && P3.st.end(); } catch { }
+  P3.dirty = true; P3.final = true; P3.newBox = P3.box; projectPaint();
+  const S = P3; P3 = null;
+  for (const [o, E] of S.objs) {
+    const TS = E.TS, px = new Uint8Array(TS * TS * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, E.fb); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, TS, TS, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let i = 0; i < px.length; i += 4) { const a = px[i + 3]; if (a && a < 255) { const k = 255 / a; px[i] = Math.min(255, px[i] * k + .5); px[i + 1] = Math.min(255, px[i + 1] * k + .5); px[i + 2] = Math.min(255, px[i + 2] * k + .5); } else if (!a) { px[i] = px[i + 1] = px[i + 2] = 0; } }
+    const had = !!o.tex, t = ensureTex(o), g = cx(t), before = had ? g.getImageData(0, 0, TS, TS).data : new Uint8ClampedArray(TS * TS * 4);
+    // only remember the part that changed, for undo
+    let x0 = TS, y0 = TS, x1 = -1, y1 = -1; const b32 = new Uint32Array(before.buffer), a32 = new Uint32Array(px.buffer);
+    for (let y = 0; y < TS; y++) { const r = y * TS; for (let x = 0; x < TS; x++) if (b32[r + x] !== a32[r + x] && (a32[r + x] >>> 24 || b32[r + x] >>> 24)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; } }
+    o._ptex = null; gl.deleteFramebuffer(E.fb); gl.deleteTexture(E.out);
+    if (x1 < 0) continue;
+    const cw = x1 - x0 + 1, chh = y1 - y0 + 1, bImg = new ImageData(cw, chh), aImg = new ImageData(cw, chh);
+    for (let y = 0; y < chh; y++) { const so = ((y0 + y) * TS + x0) * 4; bImg.data.set(before.subarray(so, so + cw * 4), y * cw * 4); aImg.data.set(px.subarray(so, so + cw * 4), y * cw * 4); }
+    g.putImageData(aImg, x0, y0); o._dirty = { x: x0, y: y0, w: cw, h: chh };
+    hist.push({ undo: () => { cx(o.tex).putImageData(bImg, x0, y0); o._dirty = true; req(); }, redo: () => { cx(o.tex).putImageData(aImg, x0, y0); o._dirty = true; req(); } });
   }
-  redo = []; syncHist(); req();
-}
-function flushStroke(st) {
-  const o = st.o, d = st.dirty; if (!d) return; st.dirty = null;
-  const x = Math.max(0, Math.floor(d.x0) - 2), y = Math.max(0, Math.floor(d.y0) - 2), w = Math.min(o.tex.width, Math.ceil(d.x1) + 2) - x, h = Math.min(o.tex.height, Math.ceil(d.y1) + 2) - y; if (w <= 0 || h <= 0) return;
-  const g = cx(o.tex); g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.clearRect(x, y, w, h); g.drawImage(st.base, x, y, w, h, x, y, w, h); g.globalCompositeOperation = st.erase ? 'destination-out' : 'source-over'; g.globalAlpha = st.alpha; g.drawImage(st.buf, x, y, w, h, x, y, w, h); g.restore();
-  const r = { x, y, w, h }; o._dirty = o._dirty === true ? true : o._dirty ? union(o._dirty, r) : r;
-}
-const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
-function paintPoint(x, y, p, ev) {
-  const res = pickAt([[x, y], [x + 4, y]]), hit = res[0]; if (!hit) { if (P3) P3.cur = null; return; }
-  const o = hit.obj, t = ensureTex(o), S = t.width;
-  let k = P3.k; const h2 = res[1];
-  if (h2 && h2.obj === o) { const dd = Math.hypot((h2.u - hit.u) * S, (h2.v - hit.v) * S) / 4; if (dd > .02 && dd < 40) k = P3.k = P3.k ? P3.k * .7 + dd * .3 : dd; }
-  if (!k) k = P3.k = S / 600;
-  let st = P3.strokes.get(o.id);
-  if (!st) {
-    const base = mk(S, S); cx(base).drawImage(t, 0, 0);
-    const bb = V.brushById(V.toolBrush.brush), brush = Object.assign({}, bb, { taperEnd: 0 }), buf = mk(S, S);
-    st = { o, base, buf, erase: S3.mode === 'erase', alpha: S3.mode === 'erase' ? 1 : bb.opacity, bbox: { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }, dirty: null, last: null };
-    st.st = new V.Stroke(Object.assign({}, brush, { opacity: 1 }), { target: buf, color: V.color, mode: st.erase ? 'erase' : 'paint', scale: k });
-    st.size = bb.size; P3.strokes.set(o.id, st);
-  }
-  const X = hit.u * S, Y = hit.v * S;
-  // a jump across a texture seam starts a fresh line
-  if (st.last && (P3.cur !== o.id || Math.hypot(X - st.last[0], Y - st.last[1]) > S * .12)) { st.st.last = null; st.st.sm = null; }
-  st.st.scale = k; P3.cur = o.id;
-  st.st.add(X, Y, ev.pointerType === 'mouse' ? 1 : Math.max(.05, p || .5), performance.now(), 0, 0);
-  st.last = [X, Y];
-  const r = st.size * k * 1.2 + 4, b = st.bbox; b.x0 = Math.min(b.x0, X - r); b.y0 = Math.min(b.y0, Y - r); b.x1 = Math.max(b.x1, X + r); b.y1 = Math.max(b.y1, Y + r);
-  const d = st.dirty || (st.dirty = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }); d.x0 = Math.min(d.x0, X - r); d.y0 = Math.min(d.y0, Y - r); d.x1 = Math.max(d.x1, X + r); d.y1 = Math.max(d.y1, Y + r);
-  if (st.prevR) { d.x0 = Math.min(d.x0, st.prevR[0]); d.y0 = Math.min(d.y0, st.prevR[1]); d.x1 = Math.max(d.x1, st.prevR[2]); d.y1 = Math.max(d.y1, st.prevR[3]); }
-  st.prevR = [X - r, Y - r, X + r, Y + r];
-  flushStroke(st); req();
+  gl.deleteTexture(S.stex); gl.deleteTexture(S.suv); gl.deleteFramebuffer(S.suvFb); gl.deleteTexture(S.dep); gl.deleteFramebuffer(S.dfb);
+  if (hist.length > 60) hist.shift(); redo = []; syncHist(); req();
 }
 
 /* ---------- move arrows: drag one to slide the shape along that direction only ---------- */
@@ -892,7 +1000,7 @@ function bindView() {
     const fingerNav = e.pointerType === 'touch' && V.prefs && V.prefs.pencilOnly;
     if ((m === 'paint' || m === 'erase') && !fingerNav) {
       const hit = pickAt([[p.x, p.y]])[0];
-      if (hit) { P3 = { strokes: new Map(), k: 0, cur: null }; act = { kind: 'paint' }; paintPoint(p.x, p.y, e.pressure, e); return; }
+      if (hit) { act = { kind: 'paint' }; startPaint(p, e); return; }
       act = { kind: 'orbit', last: p }; return;
     }
     if (m === 'build') { buildDown(p, e); return; }
@@ -914,7 +1022,7 @@ function bindView() {
     }
     if (!act) return;
     const evs = e.getCoalescedEvents && act.kind === 'paint' ? e.getCoalescedEvents() : [e];
-    if (act.kind === 'paint') { for (const c of evs) { const q = pos(c); paintPoint(q.x, q.y, c.pressure, c); } return; }
+    if (act.kind === 'paint') { for (const c of evs) paintAt(pos(c), c); return; }
     const dx = p.cx - act.last.cx, dy = p.cy - act.last.cy;
     if (act.tap && Math.hypot(p.cx - act.tap.cx, p.cy - act.tap.cy) > 6) act.tap = null;
     if (act.kind === 'orbit') { S3.cam.yaw -= dx * .4; S3.cam.pitch = clamp(S3.cam.pitch + dy * .4, -89, 89); act.tapSel = false; }
@@ -1005,7 +1113,10 @@ function place(guide) {
 V.scene3dSave = async (toPng) => {
   if (!S3.objs.length) return null;
   const files = [], objs = [];
-  for (const o of S3.objs) { const e = { id: o.id, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } objs.push(e); }
+  const used = new Set();
+  for (const o of S3.objs) { const e = { id: o.id, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
+  for (const id of used) { const M = S3.models.get(id); if (!M) continue; const g = M.geo, head = { v: g.pos.length / 3, i: g.idx.length, name: M.name }, hj = new TextEncoder().encode(JSON.stringify(head)), pad = (4 - (hj.length + 4) % 4) % 4;
+    const parts = [new Uint32Array([hj.length + pad]), hj, new Uint8Array(pad).fill(32), g.pos, g.nrm, g.uv, g.col, g.idx]; files.push({ name: `scene3d/${id}.mesh`, data: new Uint8Array(await new Blob(parts).arrayBuffer()) }); if (M.atlas) files.push({ name: `scene3d/${id}.png`, data: await toPng(M.atlas) }); }
   files.unshift({ name: 'scene3d.json', data: new TextEncoder().encode(JSON.stringify({ objs, cam: S3.cam, look: S3.look })) });
   return files;
 };
@@ -1016,14 +1127,20 @@ V.scene3dLoad = async (files) => {
   if (!files || !files['scene3d.json']) return;
   const m = JSON.parse(new TextDecoder().decode(await files['scene3d.json'].get()));
   Object.assign(S3.cam, m.cam || {}); Object.assign(S3.look, m.look || {});
+  S3.models = new Map();
+  for (const [n, f] of Object.entries(files)) { const mm = n.match(/^scene3d\/(.+)\.mesh$/); if (!mm) continue; const b = (await f.get()).slice(), ab = b.buffer, hl = new DataView(ab).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + hl))); let o = 4 + hl; const take = (T, n) => { const a = new T(ab.slice(o, o + n * T.BYTES_PER_ELEMENT)); o += n * T.BYTES_PER_ELEMENT; return a; };
+    const geo = { pos: take(Float32Array, head.v * 3), nrm: take(Float32Array, head.v * 3), uv: take(Float32Array, head.v * 2), col: take(Float32Array, head.v * 3), idx: take(Uint32Array, head.i) };
+    let atlas = null; const pf = files[`scene3d/${mm[1]}.png`]; if (pf) { const im = await createImageBitmap(new Blob([await pf.get()], { type: 'image/png' })); atlas = mk(im.width, im.height); cx(atlas).drawImage(im, 0, 0); }
+    S3.models.set(mm[1], { geo, atlas, name: head.name }); }
   for (const e of m.objs || []) {
     const o = Object.assign({ tex: null, _ver: 1 }, e); delete o.tex; o.tex = null; uid = Math.max(uid, (e.id | 0) + 1);
     if (e.tex && files[e.tex]) { const img = await createImageBitmap(new Blob([await files[e.tex].get()], { type: 'image/png' })); o.tex = mk(img.width, img.height); cx(o.tex).drawImage(img, 0, 0); }
+    if (o.kind === 'model' && !S3.models.has(o.params.model)) continue;
     S3.objs.push(o); ALL.set(o.id, o);
   }
 };
 S3.docRef = V.doc || null;
-V.on('doc', () => { if (V.doc === S3.docRef) return; S3.docRef = V.doc; if (root) close3D(); S3.objs = []; S3.sel = null; S3.bsel = -1; }); // only a new document clears the 3D scene
+V.on('doc', () => { if (V.doc === S3.docRef) return; S3.docRef = V.doc; if (root) close3D(); S3.models = new Map(); S3.objs = []; S3.sel = null; S3.bsel = -1; }); // only a new document clears the 3D scene
 
 /* helpers for the pen tool: turn a flat outline into 3D */
 V.make3DFrom = (pts, how) => {
