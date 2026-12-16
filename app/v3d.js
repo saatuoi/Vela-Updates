@@ -906,6 +906,7 @@ function panel() {
     ${row('Width', 's0', .05, 6, .05, o.scl[0])}${row('Height', 's1', .05, 6, .05, o.scl[1])}${row('Depth', 's2', .05, 6, .05, o.scl[2])}
     ${row('Spin', 'r1', -180, 180, 1, o.rot[1], '°')}${row('Tip', 'r0', -180, 180, 1, o.rot[0], '°')}${row('Roll', 'r2', -180, 180, 1, o.rot[2], '°')}
     ${o.kind === 'extrude' ? row('Thickness', 'depth', .02, 3, .01, o.params.depth) : ''}
+    ${o.kind !== 'spray' && o.kind !== 'group' && !(o.params && o.params.wet) ? (() => { const w = wetOf(o), P = Object.assign({}, WET0, w ? w.params.wet : {}); return `<h3>Water droplets</h3>${w ? `${row('Droplets', 'wt_n', 5, 1500, 5, P.n)}${row('Drop size', 'wt_size', .2, 4, .05, P.size)}${row('Size variety', 'wt_vary', 0, .95, .05, P.vary)}${row('Gather on top', 'wt_top', 0, 1, .05, P.top)}<div class="row2"><button class="hb" data-a="wetSeed">Shuffle</button><button class="hb" data-a="wetHide">${w.visible ? 'Hide' : 'Show'}</button><button class="hb" data-a="wetDel">Remove droplets</button></div>` : '<div class="row2"><button class="hb pri" data-a="wetAdd">💧 Add droplets</button></div>'}<div class="row2"><button class="hb" data-a="wetPaint">Paint droplets on texture</button></div><p class="hint">Add droplets puts clear water beads on the surface; they move with the shape and look real in the realistic render. Paint droplets adds them to a new paint layer instead (no 3D, works in any view).</p>`; })() : ''}
     ${o.kind === 'spray' ? (() => { const P = Object.assign({}, SPRAY0, o.params); return `<h3>Water spray</h3>${row('Droplets', 'sp_n', 10, 1500, 10, P.n)}${row('Spread', 'sp_spread', 2, 90, 1, P.spread, '°')}${row('Reach', 'sp_reach', .2, 5, .05, P.reach)}${row('Drop size', 'sp_size', .004, .08, .002, P.size)}${row('Size variety', 'sp_vary', 0, .95, .05, P.vary)}${row('Fall (gravity)', 'sp_fall', 0, 2, .05, P.fall)}${row('Fine mist', 'sp_mist', 0, 2, .05, P.mist)}<div class="row2"><button class="hb" data-a="spSeed">Shuffle droplets</button></div><p class="hint">The spray leaves the small dot and flies along the red X arrow. Turn it with the rings in Turn mode. Droplets are clear water (Glass material): they bend light in the realistic render.</p>`; })() : ''}
     <div class="row2"><button class="hb" data-a="ground">Sit on floor</button><button class="hb" data-a="resetXf">Reset turn &amp; size</button></div>`;
   }
@@ -944,7 +945,7 @@ function panel() {
       else if (so && so.kind === 'light' && ['lpow', 'lang', 'lsize'].includes(k)) { begin(); so.params = Object.assign({}, so.params, { [{ lpow: 'power', lang: 'angle', lsize: 'size' }[k]]: v }); }
       else if (so && ['mgloss', 'mmetal', 'mglass', 'mglow'].includes(k)) { begin(); so.mat = Object.assign(matOf(so), { [k.slice(1)]: v }); }
       else if (k === 'bsize' || k === 'bop') { const b = V.brushById(V.toolBrush.brush); if (b) { b[k === 'bsize' ? 'size' : 'opacity'] = v; V.ui && V.ui.syncSliders && V.ui.syncSliders(); } }
-      else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k.startsWith('sp_') && so.kind === 'spray') { so.params = Object.assign({}, SPRAY0, so.params, { [k.slice(3)]: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
+      else if (so) { begin(); if (k[0] === 's' && k.length === 2) so.scl[+k[1]] = v; else if (k[0] === 'r' && k.length === 2) so.rot[+k[1]] = v; else if (k === 'depth') { so.params = Object.assign({}, so.params, { depth: v }); so._ver++; } else if (k.startsWith('wt_') && wetOf(so)) { const w = wetOf(so); w.params = Object.assign({}, w.params, { wet: Object.assign({}, WET0, w.params.wet, { [k.slice(3)]: v }) }); clearTimeout(V._wetT); V._wetT = setTimeout(() => { wetBuild(so, w); req(); }, 60); } else if (k.startsWith('sp_') && so.kind === 'spray') { so.params = Object.assign({}, SPRAY0, so.params, { [k.slice(3)]: v }); so._ver++; } else if (k === 'ph' && S3.bsel >= 0) { so.params.pts[S3.bsel][1] = v; so._ver++; } }
       req();
     };
     i.onchange = () => { commit(); if (k === 'ph') panel(); };
@@ -957,7 +958,7 @@ function panel() {
   });
   $$('[data-a]', sd).forEach(b => b.onclick = () => ACTS[b.dataset.a]());
 }
-const delObj = () => { const o = selObj(); if (!o) return; change(() => { const gone = new Set([o, ...(o.kind === 'group' ? allKids(o) : [])]); S3.objs = S3.objs.filter(x => !gone.has(x)); S3.sel = null; S3.multi.clear(); }); };
+const delObj = () => { const o = selObj(); if (!o) return; change(() => { const gone = new Set([o, ...allKids(o)]); S3.objs = S3.objs.filter(x => !gone.has(x)); S3.sel = null; S3.multi.clear(); }); };
 const delPoint = () => {
   const o = selObj(); if (!o || o.kind !== 'built' || S3.bsel < 0) return; const i = S3.bsel;
   change(() => { const P = o.params; P.pts.splice(i, 1); P.edges = P.edges.filter(([a, b]) => a !== i && b !== i).map(([a, b]) => [a > i ? a - 1 : a, b > i ? b - 1 : b]); o._ver++; S3.bsel = -1; });
@@ -975,6 +976,11 @@ function addLight(type) {
 function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
 function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
+  wetAdd: () => { const o = selObj(); if (!o) return; change(() => { wetBuild(o, null); }); V.hud('Droplets added: try the realistic render to see the water'); },
+  wetSeed: () => { const o = selObj(), w = o && wetOf(o); if (!w) return; change(() => { w.params = Object.assign({}, w.params, { wet: Object.assign({}, WET0, w.params.wet, { seed: 1 + Math.floor(Math.random() * 99999) }) }); }); wetBuild(o, w); req(); },
+  wetHide: () => { const o = selObj(), w = o && wetOf(o); if (w) change(() => { w.visible = !w.visible; }); },
+  wetDel: () => { const o = selObj(), w = o && wetOf(o); if (w) change(() => { S3.objs = S3.objs.filter(x => x !== w); }); },
+  wetPaint: () => { const o = selObj(); if (!o) return; wetPaint(o); V.hud('Droplets painted on a new layer “Water droplets” (see Paint mode for layers)'); },
   spSeed: () => { const o = selObj(); if (o && o.kind === 'spray') change(() => { o.params = Object.assign({}, SPRAY0, o.params, { seed: 1 + Math.floor(Math.random() * 99999) }); o._ver++; }); },
   texView: () => { const o = selObj(); if (o && texShown(o)) texViewer(o); else V.hud('This shape has no texture image, only colors'); },
   texHide: () => { const o = selObj(); if (!o) return; change(() => { o.texHide = !o.texHide; }); V.hud(o.texHide ? 'Texture hidden' : 'Texture shown'); },
@@ -1056,6 +1062,58 @@ function texViewer(o) {
     m.querySelector('[data-save]').onclick = () => c.toBlob(b => V.saveFile(`${o.name.replace(/[^\w\- ]+/g, '').trim() || 'texture'} texture.png`, b), 'image/png');
     m.querySelector('[data-x]').onclick = V.closeModal; show(0);
   });
+}
+/* ---------- water droplets sitting on a shape: little clear beads that follow it ---------- */
+const WET0 = { n: 160, size: 1, vary: .6, top: .3, seed: 5 };
+const wetOf = (t) => S3.objs.find(x => x.parent === t.id && x.params && x.params.wet);
+function wetGeo(t, P) {
+  const g = geoOf(t); if (!g || !g.idx.length) return null;
+  const M = modelOf(t), Mi = M4.inv(M), NMi = M4.nrm(Mi), flip = det3(M) < 0, nv = g.pos.length / 3, W = new Float32Array(nv * 3);
+  let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+  for (let v = 0; v < nv; v++) { const q = M4.pt(M, [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]]); for (let k = 0; k < 3; k++) { W[v * 3 + k] = q[k]; lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); } }
+  const D = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), I = g.idx, nt = I.length / 3, cum = new Float64Array(nt), fn = new Float32Array(nt * 3); let tot = 0;
+  for (let t2 = 0; t2 < nt; t2++) { const a = I[t2 * 3], b = I[t2 * 3 + 1], c = I[t2 * 3 + 2], A = [W[a * 3], W[a * 3 + 1], W[a * 3 + 2]], cr = crs(sub([W[b * 3], W[b * 3 + 1], W[b * 3 + 2]], A), sub([W[c * 3], W[c * 3 + 1], W[c * 3 + 2]], A)), ar = Math.hypot(...cr) / 2, n = unit(flip ? cr.map(x => -x) : cr);
+    fn.set(n, t2 * 3); const wgt = ar * (1 - P.top + P.top * Math.max(0, n[1] + .25) / 1.25); tot += wgt; cum[t2] = tot; }
+  if (!tot) return null;
+  let st = (P.seed | 0) * 7919 + 17; const rnd = () => { st = (st * 16807) % 2147483647; return (st - 1) / 2147483646; };
+  const pos = [], nrm = [], idx = [], nU = 12, nV = 8;
+  for (let i = 0; i < Math.round(P.n); i++) {
+    const x = rnd() * tot; let lo2 = 0, hi2 = nt - 1; while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (cum[m] < x) lo2 = m + 1; else hi2 = m; }
+    const tr = lo2, a = I[tr * 3], b = I[tr * 3 + 1], c = I[tr * 3 + 2]; let u = rnd(), v = rnd(); if (u + v > 1) { u = 1 - u; v = 1 - v; }
+    const p = [0, 1, 2].map(k => W[a * 3 + k] * (1 - u - v) + W[b * 3 + k] * u + W[c * 3 + k] * v), n = [fn[tr * 3], fn[tr * 3 + 1], fn[tr * 3 + 2]];
+    const r = D * .011 * P.size * (1 - P.vary * Math.pow(rnd(), .5)), up = Math.abs(n[1]) > .9 ? [1, 0, 0] : [0, 1, 0], ta = unit(crs(n, up)), tb = crs(n, ta), hh = r * .55;
+    const sag = Math.max(0, -n[1]) * .25 + (1 - Math.abs(n[1])) * .2; // drops on walls sag a little downward
+    const base = pos.length / 3;
+    for (let j = 0; j <= nV; j++) for (let k = 0; k <= nU; k++) {
+      const th = j / nV * Math.PI, ph = k / nU * 2 * Math.PI, sx = Math.sin(th) * Math.cos(ph), sy = Math.sin(th) * Math.sin(ph), sz = Math.cos(th);
+      const loc = [ta[0] * sx * r + tb[0] * sy * r + n[0] * (sz * hh + r * .18), ta[1] * sx * r + tb[1] * sy * r + n[1] * (sz * hh + r * .18), ta[2] * sx * r + tb[2] * sy * r + n[2] * (sz * hh + r * .18)];
+      const wp = [p[0] + loc[0], p[1] + loc[1] - sag * r * .3 * (1 - sz), p[2] + loc[2]], q = M4.pt(Mi, wp);
+      pos.push(q[0], q[1], q[2]);
+      const nw = unit([ta[0] * sx / r + tb[0] * sy / r + n[0] * sz / hh, ta[1] * sx / r + tb[1] * sy / r + n[1] * sz / hh, ta[2] * sx / r + tb[2] * sy / r + n[2] * sz / hh]);
+      const nl = unit([NMi[0] * nw[0] + NMi[3] * nw[1] + NMi[6] * nw[2], NMi[1] * nw[0] + NMi[4] * nw[1] + NMi[7] * nw[2], NMi[2] * nw[0] + NMi[5] * nw[1] + NMi[8] * nw[2]]); nrm.push(...nl);
+    }
+    for (let j = 0; j < nV; j++) for (let k = 0; k < nU; k++) { const A2 = base + j * (nU + 1) + k, B = A2 + 1, C = A2 + nU + 1, Dd = C + 1; if (flip) idx.push(A2, B, C, B, Dd, C); else idx.push(A2, C, B, B, C, Dd); }
+  }
+  const n3 = pos.length / 3; return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), uv: new Float32Array(n3 * 2), col: new Float32Array(n3 * 3).fill(1), idx: new Uint32Array(idx) };
+}
+function wetBuild(t, child) {
+  const P = Object.assign({}, WET0, child ? child.params.wet : {}), geo = wetGeo(t, P); if (!geo) { V.hud('This shape has no surface for droplets'); return null; }
+  const id = child ? child.params.model : newModelId(); S3.models.set(id, { geo, atlas: null, name: 'Droplets' });
+  if (child) { child._ver++; return child; }
+  const keep = S3.sel, o = addObj('model', { model: id, wet: P }, { name: 'Water droplets', parent: t.id, pos: [0, 0, 0], rot: [0, 0, 0], scl: [1, 1, 1], color: '#eaf6ff', mat: Object.assign({}, MAT0, { gloss: .98, glass: 1, ior: 1.33 }) }); S3.sel = keep; return o;
+}
+function wetPaint(t) {
+  const blank = !(t.players && t.players.length) && !t.tex; PL.ensure(t); const S = t.players[0].c.width, base = mk(S, S), bg = cx(base);
+  if (t.tex) bg.drawImage(t.tex, 0, 0, S, S); else { bg.fillStyle = t.color; bg.fillRect(0, 0, S, S); }
+  if (!t.tex) { bg.globalCompositeOperation = 'destination-over'; bg.fillStyle = t.color; bg.fillRect(0, 0, S, S); }
+  const before = bg.getImageData(0, 0, S, S), im = bg.getImageData(0, 0, S, S), P = Object.assign({}, WET0, (wetOf(t) || { params: {} }).params.wet || {});
+  let st = (P.seed | 0) * 31 + 7; const rnd = () => { st = (st * 16807) % 2147483647; return (st - 1) / 2147483646; };
+  const drops = []; for (let i = 0; i < Math.round(P.n * 2.5); i++) { const r = S * .012 * P.size * (1 - P.vary * Math.pow(rnd(), .5)); drops.push({ x: rnd() * S, y: rnd() * S, r: Math.max(1.5, r), ang: Math.PI / 2, st: 1 + rnd() * .25 }); }
+  drops.sort((a, b) => a.r - b.r); V.renderDrops(im, drops, { refr: .8, shine: 1, shadow: .45, rim: 1, op: 1 });
+  const lay = mk(S, S), lg = cx(lay), out = lg.createImageData(S, S), A = before.data, B = im.data, O = out.data;
+  for (let i = 0; i < A.length; i += 4) { if (A[i] === B[i] && A[i + 1] === B[i + 1] && A[i + 2] === B[i + 2]) continue; O[i] = B[i]; O[i + 1] = B[i + 1]; O[i + 2] = B[i + 2]; O[i + 3] = 255; }
+  lg.putImageData(out, 0, 0);
+  PL.structure(t, () => { if (blank) t.players = []; t.players.push({ id: Date.now(), name: 'Water droplets', c: lay, vis: true, op: 1 }); t.pli = t.players.length - 1; });
 }
 const ensureTex = (o) => { if (!o.tex) { o.tex = mk(S3.texSize, S3.texSize); } return o.tex; };
 /* paint layers on a shape: o.players (bottom first); o.tex is what you see = the model's own texture + visible layers */
@@ -1971,7 +2029,7 @@ const det3 = (m) => m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] -
 const s2l = (c) => Math.pow(c, 2.2);
 const exportList = (scope) => {
   let objs = scope === 'sel' && selObj() ? [selObj()] : S3.objs.filter(o => !o.parent);
-  const out = []; for (const o of objs) { if (o.kind === 'group') out.push(...allKids(o).filter(k => k.kind !== 'group' && visW(k))); else if (visW(o)) out.push(o); }
+  const out = []; for (const o of objs) { if (o.kind === 'group') out.push(...allKids(o).filter(k => k.kind !== 'group' && visW(k))); else if (visW(o)) out.push(o, ...allKids(o).filter(k => k.kind !== 'group' && visW(k))); }
   return out.map(o => { const g = geoOf(o); if (!g || !g.idx.length) return null; const m = modelOf(o), nm = M4.nrm(m), n = g.pos.length / 3, P = new Float32Array(n * 3), N = new Float32Array(n * 3);
     for (let v = 0; v < n; v++) { const q = M4.pt(m, [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]]); P.set(q.slice(0, 3), v * 3); const a = g.nrm[v * 3], b = g.nrm[v * 3 + 1], c = g.nrm[v * 3 + 2], X = nm[0] * a + nm[3] * b + nm[6] * c, Y = nm[1] * a + nm[4] * b + nm[7] * c, Z = nm[2] * a + nm[5] * b + nm[8] * c, l = Math.hypot(X, Y, Z) || 1; N.set([X / l, Y / l, Z / l], v * 3); }
     let I = g.idx; if (det3(m) < 0) { I = I.slice(); for (let j = 0; j < I.length; j += 3) { const t = I[j + 1]; I[j + 1] = I[j + 2]; I[j + 2] = t; } }

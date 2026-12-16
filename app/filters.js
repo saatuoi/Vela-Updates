@@ -55,6 +55,7 @@ function renderDrops(im, drops, o) {
   }
 }
 
+V.renderDrops = renderDrops;
 V.FILTERS = {
   /* ----- water ----- */
   drops: { g: 'Water', t: 'Water droplets', f: [['n', 'Amount', 5, 800, 120], ['sz', 'Drop size', .3, 10, 3, .1], ['var', 'Size variety', 0, 100, 70], ['refr', 'Refraction (lens)', 0, 1.5, .8, .05], ['shine', 'Shine', 0, 150, 100], ['shadow', 'Shadow', 0, 100, 50], ['drip', 'Running down', 0, 100, 15], ['seed', 'Shuffle', 1, 999, 7]],
