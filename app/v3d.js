@@ -321,7 +321,7 @@ void main(){
   if (uExport) { a = c.a; rgb = a > 0. ? c.rgb/a : vec3(0.); }
   else { rgb = c.rgb + uBg*(1.-c.a); a = 1.; }
   if (uOutline && cov > 0.) { rgb = mix(rgb, uLineCol, cov); a = max(a, cov); }
-  if (!uExport && scov > 0.) rgb = mix(rgb, uSelCol, scov);
+  if (!uExport && scov > 0. && !uOutline) rgb = mix(rgb, uSelCol, scov);
   o = vec4(rgb, a);
 }`;
 const FS_PICK = `#version 300 es
@@ -590,6 +590,7 @@ css.textContent = `
 #v3d.mini .minibar{display:flex;gap:4px;margin-left:auto}#v3d .minibar button{padding:3px 8px;border-radius:6px;background:var(--panel2);font-size:12px}
 #v3d.mini .rsz{display:block;position:absolute;left:0;top:0;width:18px;height:18px;cursor:nwse-resize;z-index:5;background:linear-gradient(135deg,#fff6 0 30%,transparent 30%)}
 #v3d .camref{position:absolute;pointer-events:none;display:none;object-fit:fill}
+@media (max-width:1560px){#v3d .modes button span{display:none}#v3d .modes button{padding:7px 9px}}
 @media (max-width:900px){#v3d .body{grid-template-columns:70px minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(150px,38%)}#v3d .side{grid-column:1/-1;border-left:0;border-top:1px solid var(--line)}#v3d .modes button span{display:none}#v3d header h2{display:none}}
 `;
 document.head.appendChild(css);
@@ -677,7 +678,7 @@ V.open3D = (opts = {}) => {
   if (V.float) V.applyFloat();
   root = document.createElement('div'); root.id = 'v3d';
   root.innerHTML = `<header><h2>3D</h2><div class="modes">${MODES.map(([m, l]) => `<button data-m="${m}" title="${l}">${MODE_IC[m]}<span>${l}</span></button>`).join('')}</div><span class="sp"></span>
-    <button class="hb" data-h="mini" title="Shrink to a small 3D window that stays over your canvas while you draw">Reference panel</button><button class="hb" data-h="turn" title="Export a spinning view as GIF or video">Turntable</button><button class="hb" data-h="match" title="Show your drawing through the 3D view to line the camera up with it">Match drawing</button>
+    <button class="hb" data-h="mini" title="3D reference panel: a small 3D window that stays over your canvas while you draw">🗗</button><button class="hb" data-h="turn" title="Turntable: export a spinning view as GIF or video">⟳</button><button class="hb" data-h="match" title="Match drawing: show your drawing through the 3D view to line the camera up with it">◐</button>
     <span class="minibar"><button data-mb="full" title="Open the full 3D workspace">⤢ Full</button><button data-mb="close" title="Close">✕</button></span>
     <button class="hb" data-h="undo" title="Undo (Ctrl+Z)">Undo</button><button class="hb" data-h="redo" title="Redo">Redo</button>
     <button class="hb" data-h="guide" title="Put the picture on a faded layer to draw over">Place as guide</button><button class="hb pri" data-h="place" title="Put the picture on a new layer">Place on canvas</button><button class="hb" data-h="done">Done</button></header>
@@ -780,7 +781,7 @@ function panel() {
   if (m === 'paint' || m === 'erase') {
     const b = V.curBrush ? V.brushById(V.toolBrush.brush) : null, tl = S3.ptool || 'brush', pm = S3.pmirror || [false, false, false];
     h += `<h3>${m === 'paint' ? 'Paint' : 'Erase'}</h3>${seg3('ptool', tl, [['brush', 'Brush'], ['ink', 'Ink lines'], ['smudge', 'Smudge'], ['blur', 'Blur'], ['fill', 'Fill']])}
-    ${tl === 'ink' ? `${row('Line width', 'inkW', 1, 14, .5, S3.inkW || 3, 'px')}<p class="hint">${m === 'erase' ? 'Tap a line to remove it.' : 'Draw crisp lines that stick to the surface and stay sharp at any zoom.'}</p>${o && o.inks && o.inks.length ? '<div class="row2"><button class="hb" data-a="inkClear">Remove all lines on this shape</button></div>' : ''}`
+    ${tl === 'ink' ? `${row('Line width', 'inkW', 1, 14, .5, S3.inkW || 3, 'px')}<p class="hint">${m === 'erase' ? 'Tap a line to remove it.' : 'Draw crisp lines that stick to the surface and stay sharp at any zoom.'}</p>${o && o.inks && o.inks.length ? '<div class="row2"><button class="hb" data-a="inkRecolor">Recolor lines to this color</button><button class="hb" data-a="inkClear">Remove all lines</button></div>' : ''}`
       : tl === 'fill' ? `<p class="hint">${m === 'erase' ? 'Tap a shape to clear its paint layer.' : 'Tap a shape to fill its paint layer with the color.'}</p>`
       : `<p class="hint">Brush: <b>${esc(b ? b.name : '')}</b> (change it in Vela's brush library).</p>${row('Size', 'bsize', 1, 300, 1, b ? Math.min(300, Math.round(b.size)) : 20, 'px')}${tl === 'brush' ? row('Opacity', 'bop', .05, 1, .05, b ? b.opacity : 1) : ''}`}
     <div class="row2"><input type="color" data-k="pcolor" value="${V.color}" title="Paint color"><span class="hint" style="margin:0;align-self:center">Paint color</span></div>
@@ -804,8 +805,10 @@ function panel() {
   }
   if (m === 'pose') {
     const J = o && o.rig ? o.rig.j : [];
-    h += `<h3>Pose</h3><div class="row2"><button class="hb" data-a="rigAdd" style="${S3.rigAdd ? 'background:var(--acc);color:#fff' : ''}">${S3.rigAdd ? '✓ Adding joints' : 'Add joints'}</button>${J.length ? '<button class="hb" data-a="rigReset">Reset pose</button>' : ''}</div>
-    <p class="hint">${o && o.kind !== 'light' ? `${J.length} joints. ` : ''}${S3.rigAdd ? 'Tap inside the model to add joints: start at the body, then tap along each limb. Tap a joint first to branch from it.' : 'Drag a white joint to bend that part. The green joint is the root and stays put.'}</p>
+    h += `<h3>Pose</h3><p class="hint">${o && o.kind !== 'light' && o.kind !== 'group' ? (J.length ? `${J.length} joints on ${esc(o.name)}.` : `Give ${esc(o.name)} a skeleton:`) : 'Tap a model first.'}</p>
+    <div class="row2"><button class="hb pri" data-a="rigPerson" style="background:var(--acc);color:#fff" title="Fits spine, head, arms and legs inside a standing figure">🧍 Auto: Person</button><button class="hb" data-a="rigChain" title="A bendy chain along the model, for tails, necks, snakes and tentacles">〰 Auto: Chain</button></div>
+    <div class="row2"><button class="hb" data-a="rigAdd" style="${S3.rigAdd ? 'background:var(--acc);color:#fff' : ''}">${S3.rigAdd ? '✓ Adding joints' : '＋ Add joints'}</button>${J.length ? `<button class="hb" data-a="rigMove" style="${S3.rigMove ? 'background:var(--acc);color:#fff' : ''}">${S3.rigMove ? '✓ Moving joints' : '✥ Move joints'}</button><button class="hb" data-a="rigReset">Reset pose</button>` : ''}</div>
+    <p class="hint">${S3.rigAdd ? 'Tap inside the model to add joints: each new joint joins the selected one.' : S3.rigMove ? 'Drag joints to where the model bends (elbows, knees, neck). Turn this off to pose.' : J.length ? 'Drag a white joint to bend that part. The green joint is the root and stays put.' : 'Automatic skeletons work best on a figure standing upright and facing you.'}</p>
     ${J.length ? `<div class="row2">${S3.rigSel >= 0 ? '<button class="hb" data-a="rigDel">Delete joint</button>' : ''}<button class="hb" data-a="rigClear">Remove rig</button></div>` : ''}`;
   }
   if (m === 'sculpt') {
@@ -903,7 +906,10 @@ function addLight(type) {
 function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
 function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
-  rigAdd: () => { S3.rigAdd = !S3.rigAdd; const o = selObj(); if (S3.rigAdd && o && posed(o)) { change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); } panel(); req(); },
+  rigPerson: () => autoRig('person'), rigChain: () => autoRig('chain'),
+  rigMove: () => { S3.rigMove = !S3.rigMove; if (S3.rigMove) S3.rigAdd = false; panel(); },
+  inkRecolor: () => { const o = selObj(); if (o && o.inks && o.inks.length) change(() => { o.inks = o.inks.map(s2 => Object.assign({}, s2, { c: V.color })); o._inkVer = (o._inkVer || 0) + 1; }); },
+  rigAdd: () => { S3.rigAdd = !S3.rigAdd; if (S3.rigAdd) S3.rigMove = false; const o = selObj(); if (S3.rigAdd && o && posed(o)) { change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); } panel(); req(); },
   rigReset: () => { const o = selObj(); if (!o || !o.rig) return; change(() => { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; }); applyPose(o); },
   rigDel: () => { const o = selObj(); if (!o || !o.rig || S3.rigSel < 0) return; const kill = new Set([S3.rigSel]); let grew = true; while (grew) { grew = false; o.rig.j.forEach((j, k) => { if (!kill.has(k) && kill.has(j.par)) { kill.add(k); grew = true; } }); }
     change(() => { const map = []; let n = 0; o.rig.j.forEach((j, k) => { map[k] = kill.has(k) ? -1 : n++; }); o.rig = { j: o.rig.j.filter((_, k) => !kill.has(k)).map(j => ({ p: j.p, par: j.par >= 0 ? map[j.par] : -1 })), q: o.rig.j.filter((_, k) => !kill.has(k)).map(() => [0, 0, 0, 1]) }; S3.rigSel = -1; }); const M = S3.models.get(o.params.model); if (M) M._rig = null; applyPose(o); },
@@ -1166,7 +1172,7 @@ function inkErase(hit, p) { const o = hit.obj; if (!o.inks || !o.inks.length) re
 function inkVaos(o) { const key = (o._inkVer || 0) + ':' + (o._poseVer || 0); if (o._ink && o._ink.v === key) return o._ink.list; if (o._ink) for (const x of o._ink.list) { gl.deleteVertexArray(x.L.vao); gl.deleteBuffer(x.L.b); } const sk = posed(o) ? skinner(o) : null, pt = (s, k) => sk ? sk([s.p[k], s.p[k + 1], s.p[k + 2]]) : [s.p[k], s.p[k + 1], s.p[k + 2]];
   const list = (o.inks || []).filter(s => s.p.length >= 6).map(s => { const segs = []; for (let k = 3; k < s.p.length; k += 3) segs.push(pt(s, k - 3), pt(s, k)); return { L: lineVao(segs), n: segs.length / 2, w: s.w, col: [...hex3(s.c), 1] }; }); o._ink = { v: key, list }; return list; }
 /* move a rest-pose point the way the rig moves the model */
-function skinner(o) { const J = o.rig.j, { acc, pos } = rigPose(o), bones = J.map((j, k) => j.par >= 0 ? k : -1).filter(k => k >= 0); return (x) => { let b1 = -1, d1 = 1e30, b2 = -1, d2 = 1e30; for (const k of bones) { const a = J[J[k].par].p, b = J[k].p, ab = sub(b, a), t = clamp(dot(sub(x, a), ab) / (dot(ab, ab) || 1), 0, 1), d = Math.hypot(x[0] - a[0] - ab[0] * t, x[1] - a[1] - ab[1] * t, x[2] - a[2] - ab[2] * t); if (d < d1) { b2 = b1; d2 = d1; b1 = k; d1 = d; } else if (d < d2) { b2 = k; d2 = d; } } if (b1 < 0) return x; const w1 = 1 / Math.pow(d1 + 1e-4, 4), w2 = b2 >= 0 ? 1 / Math.pow(d2 + 1e-4, 4) : 0, out = [0, 0, 0]; for (const [b, w] of [[b1, w1 / (w1 + w2)], [b2, w2 / (w1 + w2)]]) { if (b < 0 || !w) continue; const h = J[J[b].par].p, H = pos[J[b].par], r = Q.rot(acc[b], sub(x, h)); for (let i = 0; i < 3; i++) out[i] += (H[i] + r[i]) * w; } return out; }; }
+function skinner(o) { const J = o.rig.j, { acc, pos } = rigPose(o), bones = J.map((j, k) => j.par >= 0 ? k : -1).filter(k => k >= 0); return (x) => { const dd = new Map(); for (const k of bones) { const a = J[J[k].par].p, b = J[k].p, ab = sub(b, a), t = clamp(dot(sub(x, a), ab) / (dot(ab, ab) || 1), 0, 1); dd.set(k, Math.hypot(x[0] - a[0] - ab[0] * t, x[1] - a[1] - ab[1] * t, x[2] - a[2] - ab[2] * t)); } let b1 = -1, d1 = 1e30; for (const [k, d] of dd) if (d < d1) { d1 = d; b1 = k; } if (b1 < 0) return x; let b2 = -1, d2 = 1e30; for (const [k, d] of dd) { if (k === b1) continue; if ((J[b1].par === k || J[k].par === b1 || J[k].par === J[b1].par) && d < d2) { d2 = d; b2 = k; } } const w1 = 1 / Math.pow(d1 + 1e-4, 6), w2 = b2 >= 0 ? 1 / Math.pow(d2 + 1e-4, 6) : 0, out = [0, 0, 0]; for (const [b, w] of [[b1, w1 / (w1 + w2)], [b2, w2 / (w1 + w2)]]) { if (b < 0 || !w) continue; const h = J[J[b].par].p, H = pos[J[b].par], r = Q.rot(acc[b], sub(x, h)); for (let i = 0; i < 3; i++) out[i] += (H[i] + r[i]) * w; } return out; }; }
 
 
 /* ---------- simple rigging: joints inside a model, drag them to pose ---------- */
@@ -1194,9 +1200,12 @@ function rigBind(o) {
   const J = o.rig.j, bones = J.map((j, k) => j.par >= 0 ? k : -1).filter(k => k >= 0), P = M.rest, n = P.length / 3;
   const wi = new Int16Array(n * 2).fill(-1), ww = new Float32Array(n * 2);
   if (bones.length) for (let v = 0; v < n; v++) {
-    let b1 = -1, d1 = 1e30, b2 = -1, d2 = 1e30; const x = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
-    for (const k of bones) { const a = J[J[k].par].p, b = J[k].p, ab = sub(b, a), t = clamp(dot(sub(x, a), ab) / (dot(ab, ab) || 1), 0, 1), c = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t], d = Math.hypot(x[0] - c[0], x[1] - c[1], x[2] - c[2]); if (d < d1) { b2 = b1; d2 = d1; b1 = k; d1 = d; } else if (d < d2) { b2 = k; d2 = d; } }
-    const w1 = 1 / Math.pow(d1 + 1e-4, 4), w2 = b2 >= 0 ? 1 / Math.pow(d2 + 1e-4, 4) : 0, s2 = w1 + w2; wi[v * 2] = b1; wi[v * 2 + 1] = b2; ww[v * 2] = w1 / s2; ww[v * 2 + 1] = w2 / s2;
+    const x = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]], dist = new Map();
+    for (const k of bones) { const a = J[J[k].par].p, b = J[k].p, ab = sub(b, a), t = clamp(dot(sub(x, a), ab) / (dot(ab, ab) || 1), 0, 1), c = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]; dist.set(k, Math.hypot(x[0] - c[0], x[1] - c[1], x[2] - c[2])); }
+    let b1 = -1, d1 = 1e30; for (const [k, d] of dist) if (d < d1) { d1 = d; b1 = k; }
+    // blend only with bones joined to the nearest one, so a leg never pulls on the other leg
+    let b2 = -1, d2 = 1e30; for (const [k, d] of dist) { if (k === b1) continue; const joined = J[b1].par === k || J[k].par === b1 || J[k].par === J[b1].par; if (joined && d < d2) { d2 = d; b2 = k; } }
+    const w1 = 1 / Math.pow(d1 + 1e-4, 6), w2 = b2 >= 0 ? 1 / Math.pow(d2 + 1e-4, 6) : 0, s2 = w1 + w2; wi[v * 2] = b1; wi[v * 2 + 1] = b2; ww[v * 2] = w1 / s2; ww[v * 2 + 1] = w2 / s2;
   }
   M._rig = { wi, ww };
 }
@@ -1223,7 +1232,7 @@ function drawRig(g) {
   J.forEach((j, k) => { if (j.par < 0) return; const a = pts[j.par], b = pts[k]; g.strokeStyle = '#000a'; g.lineWidth = 7 * dpr; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.strokeStyle = '#f2c94c'; g.lineWidth = 4 * dpr; g.stroke(); });
   pts.forEach((q, k) => { g.beginPath(); g.arc(q.x, q.y, (k === S3.rigSel ? 9 : 7) * dpr, 0, 6.283); g.fillStyle = k === S3.rigSel ? '#d12f86' : J[k].par < 0 ? '#59d98e' : '#fff'; g.fill(); g.lineWidth = 2 * dpr; g.strokeStyle = '#1b1220'; g.stroke(); });
 }
-function rigJointAt(o, p) { const pts = rigScreen(o), dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width); let best = -1, bd = 20 * dpr; pts.forEach((q, k) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = k; } }); return best; }
+function rigJointAt(o, p) { const pts = rigScreen(o), dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width); let best = -1, bd = 26 * dpr; pts.forEach((q, k) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = k; } }); return best; }
 /* a point in the middle of the model's thickness under the pointer */
 function insidePoint(o, p) {
   const sc = rayData(o), inv = M4.inv(modelOf(o)), r = ray(p.x, p.y), a = M4.pt(inv, r.o).slice(0, 3), b = M4.pt(inv, [r.o[0] + r.d[0], r.o[1] + r.d[1], r.o[2] + r.d[2]]).slice(0, 3), d = unit(sub(b, a));
@@ -1233,10 +1242,10 @@ function insidePoint(o, p) {
 function rigDown(p, e) {
   let o = selObj();
   const hit = pickAt([[p.x, p.y]])[0];
-  if (o && o.rig && !S3.rigAdd) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); if (o.rig.j[k].par >= 0) { begin(); return { kind: 'pose', o, k }; } return null; } }
+  if (o && o.rig && !S3.rigAdd) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); if (S3.rigMove) { if (posed(o)) { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; applyPose(o); } begin(); return { kind: 'rigmove', o, k }; } if (o.rig.j[k].par >= 0) { begin(); return { kind: 'pose', o, k }; } return null; } }
   if (!hit || hit.obj.kind === 'light' || hit.obj.kind === 'group') return null;
   if (hit.obj !== o) { S3.sel = o = hit.obj; S3.rigSel = -1; panel(); }
-  if (!S3.rigAdd) { V.hud('Turn on “Add joints” to place joints, or tap a joint to pose it'); return null; }
+  if (!S3.rigAdd) { if (!o.rig) V.hud('Choose Auto: Person or Auto: Chain, or turn on Add joints and tap inside the model'); return null; }
   if (o.kind !== 'model' || (o.kind === 'model' && !S3.models.get(o.params.model))) { if (!makeSculptable(o)) return null; }
   if (o.rig) { const k = rigJointAt(o, p); if (k >= 0) { S3.rigSel = k; panel(); req(); return null; } }
   begin();
@@ -1246,6 +1255,38 @@ function rigDown(p, e) {
   const pt = insidePoint(o, p); if (!pt) { pendingBefore = null; return null; }
   o.rig.j.push({ p: pt, par: S3.rigSel >= 0 && S3.rigSel < o.rig.j.length ? S3.rigSel : -1 }); o.rig.q.push([0, 0, 0, 1]); S3.rigSel = o.rig.j.length - 1;
   rigBind(o); commit(); panel(); req(); return null;
+}
+function autoRig(kind) {
+  let o = selObj(); if (!o || o.kind === 'light' || o.kind === 'group') { V.hud('Tap a model first, then choose an automatic skeleton'); return; }
+  if (o.kind !== 'model') { if (!makeSculptable(o)) return; }
+  let M = S3.models.get(o.params.model);
+  if (o.rig) { o.rig = { j: o.rig.j, q: o.rig.q.map(() => [0, 0, 0, 1]) }; applyPose(o); }
+  const P = M.rest || M.geo.pos; let b = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]; for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], P[i + k]); b[k + 3] = Math.max(b[k + 3], P[i + k]); }
+  M._sc = null; o._ray = null; const sc = rayData(o), cxm = (b[0] + b[3]) / 2, czm = (b[2] + b[5]) / 2, W = b[3] - b[0], H = b[4] - b[1], D = b[5] - b[2];
+  /* the middle of the model's thickness at (x, y), looking straight through it front to back */
+  const midZ = (x, y) => { const h1 = sculptRay(sc, [x, y, b[5] + 1], [0, 0, -1]); if (!h1) return null; const h2 = sculptRay(sc, [x, y, h1.p[2] - 1e-4], [0, 0, -1]); return h2 ? (h1.p[2] + h2.p[2]) / 2 : h1.p[2]; };
+  const snap = (x, y, towards) => { for (let k = 0; k <= 14; k++) { const xx = x + (towards - x) * k / 14, z = midZ(xx, y); if (z !== null) return [xx, y, z]; } return [x, y, czm]; };
+  const j = [], add = (p, par) => { j.push({ p, par }); return j.length - 1; };
+  if (kind === 'person') {
+    const y = (v) => b[1] + v * H, tpose = W > H * .72;
+    const hips = add(snap(cxm, y(.5), cxm), -1), spine = add(snap(cxm, y(.62), cxm), hips), chest = add(snap(cxm, y(.73), cxm), spine), neck = add(snap(cxm, y(.84), cxm), chest); add(snap(cxm, y(.93), cxm), neck);
+    for (const s2 of [-1, 1]) {
+      const sh = add(snap(cxm + s2 * H * .1, y(.8), cxm), chest);
+      if (tpose) { const handX = s2 > 0 ? b[3] - H * .04 : b[0] + H * .04, el = add(snap((cxm + s2 * H * .1 + handX) / 2, y(.8), cxm), sh); add(snap(handX, y(.8), cxm), el); }
+      else { const el = add(snap(cxm + s2 * H * .14, y(.63), cxm), sh); add(snap(cxm + s2 * H * .15, y(.48), cxm), el); }
+      const hp = add(snap(cxm + s2 * H * .055, y(.47), cxm), hips), kn = add(snap(cxm + s2 * H * .06, y(.27), cxm), hp); add(snap(cxm + s2 * H * .06, y(.05), cxm), kn);
+    }
+  } else {
+    const ax = W >= H && W >= D ? 0 : H >= D ? 1 : 2, n = 7;
+    for (let k = 0; k < n; k++) { const t = (k + .5) / n, p = [cxm, (b[1] + b[4]) / 2, czm]; p[ax] = b[ax] + (b[ax + 3] - b[ax]) * t; if (ax !== 2) { const z = midZ(p[0], p[1]); if (z !== null) p[2] = z; } add(p, k - 1); }
+  }
+  begin(); o.rig = { j, q: j.map(() => [0, 0, 0, 1]) }; M.rest = null; M._rig = null; rigBind(o); commit();
+  S3.rigAdd = false; S3.rigMove = false; S3.rigSel = -1; panel(); req();
+  V.hud(kind === 'person' ? 'Skeleton fitted: drag a white joint to pose · use Move joints to adjust any that sit wrong' : 'Chain fitted: drag a joint to bend it');
+}
+function rigMoveDrag(a, p) {
+  const o = a.o, k = a.k, m = modelOf(o), inv = M4.inv(m), C = M4.pt(m, o.rig.j[k].p), r = ray(p.x, p.y), vd = unit(sub(C.slice(0, 3), eye())), den = dot(r.d, vd); if (Math.abs(den) < 1e-6) return;
+  const t = dot(sub(C.slice(0, 3), r.o), vd) / den; o.rig.j = o.rig.j.slice(); o.rig.j[k] = { p: M4.pt(inv, [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t]).slice(0, 3), par: o.rig.j[k].par }; req();
 }
 function rigDrag(a, p) {
   const o = a.o, J = o.rig.j, k = a.k, pa = J[k].par, { acc, pos } = rigPose(o), m = modelOf(o), inv = M4.inv(m);
@@ -1393,6 +1434,7 @@ function bindView() {
     else if (act.kind === 'size') { const o = act.o, f = Math.exp(-(p.cy - act.start.cy) * .006); o.scl = act.scl0.map(s => clamp(s * f, .02, 50)); }
     else if (act.kind === 'bdrag') buildDrag(p);
     else if (act.kind === 'pose') rigDrag(act, p);
+    else if (act.kind === 'rigmove') rigMoveDrag(act, p);
     else if (act.kind === 'axis') { const a = act.a, o = act.o, t = ((p.x - act.start.x) * a.dx + (p.y - act.start.y) * a.dy) / Math.max(1e-3, a.ppu); const i = 'xyz'.indexOf(a.k); let v = act.pos0[i] + t; if (S3.snap && !e.shiftKey) v = Math.round(v * 8) / 8; o.pos[i] = v; }
     act.last = p; req();
   });
@@ -1406,6 +1448,7 @@ function bindView() {
     if (a.kind === 'sculpt') { sculptEnd(); return; }
     if (a.kind === 'bdrag') { buildUp(a); return; }
     if (a.kind === 'pose') { commit(); panel(); return; }
+    if (a.kind === 'rigmove') { const M = S3.models.get(a.o.params.model); if (M) M._rig = null; rigBind(a.o); commit(); panel(); req(); return; }
     if (a.kind === 'axis') { gizHover = null; canvas.style.cursor = ''; req(); }
     if (a.commit) { commit(); panel(); }
     if (a.kind === 'orbit' && a.tap && S3.mode !== 'paint' && S3.mode !== 'erase' && S3.mode !== 'sculpt') { S3.sel = null; S3.multi.clear(); S3.inGroup = 0; panel(); req(); }
@@ -1864,6 +1907,7 @@ function renderTo(W, H, frac) {
   return c;
 }
 V._v3d = { pointOnScreen: (i) => { const o = selObj(), r = canvas.getBoundingClientRect(), k = r.width / canvas.width, q = toScreen(o.params.pts[i], modelOf(o)); return [r.left + q[0] * k, r.top + q[1] * k]; } }; // for tests
+V._rigScreen = (o) => rigScreen(o); // for tests
 V._3dk = { S3, geoOf, modelOf, M4, camVP, frameRect: () => frameRect(), visW, hex3, gatherLights, matOf, aimDir, canvas: () => canvas,
   place: (c, name) => { const scene = snapshotScene(), editing = S3.editLayer; close3D(); const d = V.doc, full = (() => { if (c.width === d.w && c.height === d.h) return c; const c2 = mk(d.w, d.h), g = cx(c2); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, d.w, d.h); return c2; })();
     if (editing && d.frames.some(f => f.layers.includes(editing))) { updateLayer(editing, full, scene, 'render'); return; }
