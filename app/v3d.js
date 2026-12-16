@@ -395,7 +395,7 @@ function lineVao(segs) {
 function freeGpu(o) { const gl = R3.gl, G = o._gpu; if (!G) return; gl.deleteVertexArray(G.vao); G.bufs.forEach(b => gl.deleteBuffer(b)); gl.deleteBuffer(G.ib); const d = Object.getOwnPropertyDescriptor(G, 'lines'); if (d && 'value' in d) { gl.deleteVertexArray(d.value.vao); gl.deleteBuffer(d.value.b); } o._gpu = null; }
 function texOf(o) {
   if (o._ptex) return o._ptex;
-  const gl = R3.gl; if (!o.tex) return null;
+  const gl = R3.gl; if (!o.tex || o.texHide) return null;
   if (!o._gtex) { o._gtex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, o._gtex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.tex); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); o._dirty = null; }
   else if (o._dirty) {
     const r = o._dirty; o._dirty = null; gl.bindTexture(gl.TEXTURE_2D, o._gtex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -651,7 +651,7 @@ const placeFrame = () => { matchPos();
  const f = $('.frame', root); if (!f) return; f.style.display = S3.look.frame ? '' : 'none'; const q = frameRect(); Object.assign(f.style, { left: q.x + 'px', top: q.y + 'px', width: q.w + 'px', height: q.h + 'px' }); };
 
 /* ---------- history (inside the 3D workspace) ---------- */
-const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible })));
+const snapState = () => JSON.stringify(S3.objs.map(o => ({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible, texHide: !!o.texHide })));
 let pendingBefore = null;
 const begin = () => { if (!pendingBefore) pendingBefore = { s: snapState(), sel: S3.sel && S3.sel.id }; };
 const commit = () => {
@@ -866,6 +866,14 @@ function panel() {
     h += `<h3>Material</h3><div class="seg3" data-s="matPreset" style="flex-wrap:wrap">${presets.map(([k, l]) => `<button data-v="${k}" style="flex:0 0 23%">${l}</button>`).join('')}</div>
     ${row('Gloss', 'mgloss', 0, 1, .02, mt.gloss)}${row('Metal', 'mmetal', 0, 1, .02, mt.metal)}${row('Glass', 'mglass', 0, 1, .02, mt.glass)}${row('Glow', 'mglow', 0, 2, .05, mt.glow)}
     <p class="hint">Glass bends light in the realistic render. Glow makes a shape light up its surroundings there too.</p>`;
+    const tx = texInfo(o);
+    if (tx.any && !tx.size) h += `<h3>Texture</h3><p class="hint">No texture image. Its colors come from the model file's materials.</p><div class="row2"><button class="hb" data-a="colRemove">Remove material colors</button></div>`;
+    else if (tx.any) h += `<h3>Texture</h3>
+    <div class="row2" style="align-items:center;gap:10px"><canvas data-texthumb width="72" height="72" title="Click to view" style="width:72px;height:72px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in;background:repeating-conic-gradient(#3a3340 0 25%,#2a242f 0 50%) 0 0/12px 12px"></canvas>
+      <span class="hint" style="margin:0">${tx.base ? 'Texture from the model file' : 'Painted texture'}${tx.layers ? ` + ${tx.layers} paint layer${tx.layers > 1 ? 's' : ''}` : ''}<br>${tx.size} × ${tx.size} px${tx.cols ? '<br>Plus colors from its materials' : ''}</span></div>
+    <div class="row2"><button class="hb" data-a="texView">View…</button><button class="hb" data-a="texHide" style="${o.texHide ? 'background:var(--acc);color:#fff' : ''}">${o.texHide ? '✓ Hidden' : 'Hide'}</button><button class="hb" data-a="texSave">Save PNG</button></div>
+    <div class="row2">${tx.base || tx.own ? '<button class="hb" data-a="texRemove">Remove texture</button>' : ''}${tx.cols ? '<button class="hb" data-a="colRemove">Remove material colors</button>' : ''}</div>
+    <p class="hint">Hide only changes the view (and exports). Remove takes the texture off the model, your paint layers stay. Undo brings it back.</p>`;
   }
   if (o && o.kind !== 'light') {
     h += `<h3>${esc(o.name)}</h3><div class="row2"><input type="color" data-k="ocolor" value="${o.color}" title="Shape color"><button class="hb" data-a="rename">Rename</button><button class="hb" data-a="dup">Duplicate</button><button class="hb" data-a="del">Delete</button></div>
@@ -889,6 +897,7 @@ function panel() {
     <label class="chk"><input type="checkbox" data-k="frame" ${L.frame ? 'checked' : ''}> Show canvas frame</label>
     <div class="row2"><button class="hb" data-a="front">Front</button><button class="hb" data-a="side">Side</button><button class="hb" data-a="top">Top</button><button class="hb" data-a="threeq">¾ view</button></div>`;
   sd.innerHTML = h; sd.scrollTop = keepScroll;
+  { const tc = $('[data-texthumb]', sd), so2 = selObj(); if (tc && so2) { const src = texShown(so2); if (src) cx(tc).drawImage(src, 0, 0, 72, 72); tc.onclick = () => ACTS.texView(); } }
   $$('[data-o]', sd).forEach(b => b.onclick = (e) => { if (e.target.dataset.vis) return; const x = S3.objs.find(q => q.id === +b.dataset.o); if (e.shiftKey || e.ctrlKey || e.metaKey || S3.multiMode) { const r = rootOf(x); if (S3.multi.has(r.id)) S3.multi.delete(r.id); else S3.multi.add(r.id); S3.sel = r; panel(); req(); return; } S3.multi.clear(); S3.inGroup = x.parent ? rootOf(x).id : 0; S3.sel = x; S3.bsel = -1; if (S3.mode === 'build' && S3.sel.kind !== 'built') setMode('view'); else { panel(); req(); } });
   $$('[data-vis]', sd).forEach(b => b.onclick = () => { const x = S3.objs.find(q => q.id === +b.dataset.vis); change(() => x.visible = !x.visible); });
   $$('[data-s]', sd).forEach(s => s.onclick = (e) => { const v = e.target.dataset.v; if (v == null) return; const n = s.dataset.s; if (n === 'moveAxis') S3.moveAxis = v; else if (n === 'scBrush') SC.brush = v; else if (n === 'poseTool') S3.poseTool = v; else if (n === 'ptool') S3.ptool = v; else if (n === 'matPreset') { const so = selObj(); if (so) change(() => { so.mat = Object.assign({}, MAT0, MATP[v]); }); return; } else L[n] = v; panel(); req(); });
@@ -939,6 +948,11 @@ function addLight(type) {
 function aimAtPoint(o, t) { const m = modelOf(o), d = unit([t[0] - m[12], t[1] - m[13], t[2] - m[14]]); o.rot = [Math.round(Math.acos(clamp(-d[1], -1, 1)) / D2R * 10) / 10, Math.round(Math.atan2(-d[0], -d[2]) / D2R * 10) / 10, 0]; }
 function aimAt(o, what) { begin(); if (what === 'center') aimAtPoint(o, S3.cam.tgt); else { const x = S3.objs.find(q => q.id === +what); if (x) { const m = modelOf(x); aimAtPoint(o, [m[12], m[13] + .3, m[14]]); } } }
 const ACTS = {
+  texView: () => { const o = selObj(); if (o && texShown(o)) texViewer(o); else V.hud('This shape has no texture image, only colors'); },
+  texHide: () => { const o = selObj(); if (!o) return; change(() => { o.texHide = !o.texHide; }); V.hud(o.texHide ? 'Texture hidden' : 'Texture shown'); },
+  texSave: () => { const o = selObj(), t = o && texShown(o); if (!t) { V.hud('No texture image to save'); return; } const c = t.toBlob ? t : (() => { const n = mk(t.width, t.height); cx(n).drawImage(t, 0, 0); return n; })(); c.toBlob(b => V.saveFile(`${o.name.replace(/[^\w\- ]+/g, '').trim() || 'texture'} texture.png`, b), 'image/png'); },
+  texRemove: () => { const o = selObj(); if (o) { texRemove(o); V.hud('Texture removed (Undo brings it back)'); } },
+  colRemove: () => { const o = selObj(); if (o) { colRemove(o); V.hud('Material colors removed (Undo brings them back)'); } },
   boneColReset: () => { const o = selObj(); if (o && o.rig) change(() => { o.rig = Object.assign({}, o.rig, { bc: null }); }); },
   rigPerson: () => autoRig('person'), rigChain: () => autoRig('chain'),
   rigMirror: () => { S3.rigMirror = !S3.rigMirror; V.hud(S3.rigMirror ? 'Mirror on: adding, moving, posing and coloring one side does the other side too' : 'Mirror off'); panel(); req(); },
@@ -974,6 +988,47 @@ const ACTS = {
   stopChain: () => { S3.bsel = -1; panel(); req(); },
   ...Object.fromEntries(Object.entries(VIEWS).map(([k, [y, p]]) => [k, () => { S3.cam.yaw = y; S3.cam.pitch = p; req(); }])),
 };
+/* ---------- viewing and removing a model's texture ---------- */
+const texShown = (o) => o.tex || PL.base(o);
+function texInfo(o) {
+  const M = o.kind === 'model' ? S3.models.get(o.params.model) : null, base = PL.base(o), layers = (o.players || []).length, t = texShown(o);
+  const own = !base && !layers && !!o.tex; // a texture that lives only on the shape (merged shapes, older files)
+  let cols = false; if (M && M.geo.col) { const C = M.geo.col; for (let i = 0; i < C.length; i += 9) if (C[i] < .995 || C[i + 1] < .995 || C[i + 2] < .995) { cols = true; break; } }
+  return { any: !!t || cols, base: !!base, own, layers, cols, size: t ? t.width : 0 };
+}
+function retex(o) {
+  const hasL = o.players && o.players.length, b = PL.base(o);
+  if (!hasL && !b) { o.tex = null; if (o._gtex) { R3.gl.deleteTexture(o._gtex); o._gtex = null; } }
+  else { if (!hasL && b) { o.tex = mk(b.width, b.height); cx(o.tex).drawImage(b, 0, 0); o._dirty = true; } else PL.comp(o); if (o._gtex) { R3.gl.deleteTexture(o._gtex); o._gtex = null; } }
+  req();
+}
+function texRemove(o) {
+  const before = { noBase: !!o.noBase, tex: o.tex ? copyC(o.tex) : null }, apply = (st) => { o.noBase = st.noBase; o.tex = st.tex ? copyC(st.tex) : null; if (o._gtex) { R3.gl.deleteTexture(o._gtex); o._gtex = null; } if (!st.keep) retex(o); panel(); req(); };
+  o.noBase = true; if (!(o.players && o.players.length)) o.tex = null; retex(o);
+  const after = { noBase: true, tex: o.tex ? copyC(o.tex) : null };
+  hist.push({ undo: () => apply(Object.assign({ keep: true }, before)), redo: () => apply(Object.assign({ keep: true }, after)) }); if (hist.length > 60) hist.shift(); redo = []; syncHist(); panel();
+}
+function colRemove(o) {
+  const M = S3.models.get(o.params.model); if (!M || !M.geo.col) return; const before = M.geo.col.slice();
+  const set = (c) => { M.geo.col = c.slice(); for (const x of S3.objs) if (x.kind === 'model' && x.params.model === o.params.model) x._ver++; panel(); req(); };
+  const white = new Float32Array(before.length).fill(1); set(white);
+  hist.push({ undo: () => set(before), redo: () => set(white) }); if (hist.length > 60) hist.shift(); redo = []; syncHist();
+}
+function texViewer(o) {
+  const base = PL.base(o), shown = o.tex || base, views = [];
+  if (base && o.tex && (o.players || []).length) views.push(['shown', 'With paint', shown], ['base', 'From the model file', base]); else views.push(['shown', base ? 'From the model file' : 'Texture', shown]);
+  V.modal(`<h2>${esc(o.name)}: texture</h2>${views.length > 1 ? `<div class="seg3" id="tvSeg" style="display:flex;gap:6px;margin:8px 0">${views.map((v, i) => `<button class="btn ${i ? '' : 'on pri'}" data-tv="${i}">${v[1]}</button>`).join('')}</div>` : ''}
+    <div style="max-width:min(78vw,640px);max-height:62vh;overflow:auto;border-radius:10px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3340 0 25%,#2a242f 0 50%) 0 0/16px 16px"><canvas id="tvC" style="display:block;width:100%;image-rendering:auto"></canvas></div>
+    <p class="hint" id="tvInfo" style="font-size:12.5px;opacity:.75;margin-top:8px"></p>
+    <div class="acts"><button class="btn" data-zoom>Zoom 1:1</button><button class="btn" data-save>Save PNG</button><button class="btn pri" data-x>Close</button></div>`, (m) => {
+    const c = m.querySelector('#tvC'); let cur = 0, full = false;
+    const show = (i) => { cur = i; const src = views[i][2]; c.width = src.width; c.height = src.height; cx(c).drawImage(src, 0, 0); c.style.width = full ? src.width + 'px' : '100%'; m.querySelector('#tvInfo').textContent = `${src.width} × ${src.height} px · this is how the texture is laid out on the model (its UV map)`; m.querySelectorAll('[data-tv]').forEach(b => { b.classList.toggle('on', +b.dataset.tv === i); b.classList.toggle('pri', +b.dataset.tv === i); }); };
+    m.querySelectorAll('[data-tv]').forEach(b => b.onclick = () => show(+b.dataset.tv));
+    m.querySelector('[data-zoom]').onclick = (e) => { full = !full; e.target.textContent = full ? 'Fit' : 'Zoom 1:1'; show(cur); };
+    m.querySelector('[data-save]').onclick = () => c.toBlob(b => V.saveFile(`${o.name.replace(/[^\w\- ]+/g, '').trim() || 'texture'} texture.png`, b), 'image/png');
+    m.querySelector('[data-x]').onclick = V.closeModal; show(0);
+  });
+}
 const ensureTex = (o) => { if (!o.tex) { o.tex = mk(S3.texSize, S3.texSize); } return o.tex; };
 /* paint layers on a shape: o.players (bottom first); o.tex is what you see = the model's own texture + visible layers */
 const PL = {
@@ -1850,7 +1905,7 @@ const exportList = (scope) => {
     for (let v = 0; v < n; v++) { const q = M4.pt(m, [g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]]); P.set(q.slice(0, 3), v * 3); const a = g.nrm[v * 3], b = g.nrm[v * 3 + 1], c = g.nrm[v * 3 + 2], X = nm[0] * a + nm[3] * b + nm[6] * c, Y = nm[1] * a + nm[4] * b + nm[7] * c, Z = nm[2] * a + nm[5] * b + nm[8] * c, l = Math.hypot(X, Y, Z) || 1; N.set([X / l, Y / l, Z / l], v * 3); }
     let I = g.idx; if (det3(m) < 0) { I = I.slice(); for (let j = 0; j < I.length; j += 3) { const t = I[j + 1]; I[j + 1] = I[j + 2]; I[j + 2] = t; } }
     const M = o.kind === 'model' ? S3.models.get(o.params.model) : null;
-    return { o, name: o.name.replace(/[^\w\- ]+/g, '').trim() || 'shape', P, N, T: g.uv, C: g.col, I, tex: o.tex || (M && M.atlas) || null, color: hex3(o.color) }; }).filter(Boolean);
+    return { o, name: o.name.replace(/[^\w\- ]+/g, '').trim() || 'shape', P, N, T: g.uv, C: g.col, I, tex: o.texHide ? null : o.tex || (M && M.atlas) || null, color: hex3(o.color) }; }).filter(Boolean);
 };
 const pngOf = (c) => new Promise(r => c.toBlob(b => b.arrayBuffer().then(a => r(new Uint8Array(a))), 'image/png'));
 async function exportGLB(list) {
@@ -2106,7 +2161,7 @@ async function saveScene(toPng, sc, pre = '') {
   if (!sc.objs.length) return null;
   const files = [], objs = [];
   const used = new Set();
-  for (const o of sc.objs) { const e = { id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible }; if (o.tex) { e.tex = `${pre}scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); }
+  for (const o of sc.objs) { const e = { id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible, texHide: !!o.texHide }; if (o.tex) { e.tex = `${pre}scene3d/tex${o.id}.png`; files.push({ name: e.tex, data: await toPng(o.tex) }); }
     if (o.players) { e.pli = o.pli || 0; e.noBase = !!o.noBase; e.players = []; for (const [i, l] of o.players.entries()) { const f = `${pre}scene3d/pl${o.id}_${i}.png`; files.push({ name: f, data: await toPng(l.c) }); e.players.push({ name: l.name, vis: l.vis, op: l.op, file: f }); } } if (o.kind === 'model') used.add(o.params.model); objs.push(e); }
   for (const id of used) { const M = sc.models.get(id); if (!M) continue; const g = M.geo, head = { v: g.pos.length / 3, i: g.idx.length, name: M.name }, hj = new TextEncoder().encode(JSON.stringify(head)), pad = (4 - (hj.length + 4) % 4) % 4;
     const parts = [new Uint32Array([hj.length + pad]), hj, new Uint8Array(pad).fill(32), g.pos, g.nrm, g.uv, g.col, g.idx]; files.push({ name: `${pre}scene3d/${id}.mesh`, data: new Uint8Array(await new Blob(parts).arrayBuffer()) }); if (M.atlas) files.push({ name: `${pre}scene3d/${id}.png`, data: await toPng(M.atlas) }); if (M.rest) files.push({ name: `${pre}scene3d/${id}.rest`, data: new Uint8Array(await new Blob([M.rest, M.restN]).arrayBuffer()) }); }
@@ -2142,7 +2197,7 @@ V.scene3dLoad = async (files) => {
 };
 const copyC = (c) => { const n = mk(c.width, c.height); cx(n).drawImage(c, 0, 0); return n; };
 function cloneObj(o) {
-  const c = JSON.parse(JSON.stringify({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible, pli: o.pli || 0, noBase: !!o.noBase }));
+  const c = JSON.parse(JSON.stringify({ id: o.id, parent: o.parent || 0, mat: o.mat || null, inks: o.inks || null, rig: o.rig || null, name: o.name, kind: o.kind, params: o.params, pos: o.pos, rot: o.rot, scl: o.scl, color: o.color, visible: o.visible, pli: o.pli || 0, noBase: !!o.noBase, texHide: !!o.texHide }));
   if (!c.parent) delete c.parent; if (!c.rig) delete c.rig; c._ver = 1; c.tex = o.tex ? copyC(o.tex) : null; if (o.players) c.players = o.players.map(l => ({ id: l.id, name: l.name, vis: l.vis, op: l.op, c: copyC(l.c) }));
   return c;
 }

@@ -54,7 +54,7 @@ async function gatherScene(texSize) {
   let t = 0;
   parts.forEach((pt, oi) => {
     const { o, g, m } = pt, nm = K.M4.nrm(m), mt = K.matOf(o), col = K.hex3(o.color).map(lin);
-    const M = o.kind === 'model' ? S3.models.get(o.params.model) : null, tex = o.tex || (M && M.atlas);
+    const M = o.kind === 'model' ? S3.models.get(o.params.model) : null, tex = o.texHide ? null : o.tex || (M && M.atlas);
     let layer = -1; if (tex) { layer = texes.length; texes.push(tex); }
     mats.set([col[0], col[1], col[2], layer, mt.gloss, mt.metal, mt.glass, mt.glow, mt.ior || 1.5, 0, 0, 0], oi * 12);
     const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
